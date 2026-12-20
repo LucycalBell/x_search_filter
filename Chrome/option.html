@@ -134,6 +134,30 @@ input[type="number"]{
   position: relative;
 }
 
+.dropdown_box{
+    margin:2em 0;
+}
+
+.dropdown-container {
+  display: inline-flex;
+  align-items: flex-start;
+  cursor: pointer;
+  top: -1em;
+  position: relative;
+}
+
+.dropdown-label {
+  margin-left: 8px;
+  font-size: 14px;
+  color: #333;
+  font-weight: bold;
+}
+
+.dropdown-text {
+    position:relative;
+    top:0;
+}
+
 /* オプション：テキストの余白調整 */
 .switch-label {
   margin-left: 8px;
@@ -1024,6 +1048,18 @@ input[type="number"]{
                         <div class="switch-text">
                             <span class="switch-label">大文字・小文字の区別をしない</span>
                         </div>
+                    </label>
+                </div>
+                <div class="dropdown_box">
+                    <label class="dropdown-container">
+                        <div class="dropdown-text">
+                            <span class="dropdown-label">動作バージョン</span>
+                        </div>
+                        <select id="style_type_select">
+                            <option value="0" selected>自動判定</option>
+                            <option value="1">デフォルト（初回リリース時設定）</option>
+                            <option value="2">2026年12月更新</option>
+                        </select>
                     </label>
                 </div>
                 <h4>クラス定義(クラス名, 階層, タグ名) <button id="default_set_4">初期値に戻す</button></h4>

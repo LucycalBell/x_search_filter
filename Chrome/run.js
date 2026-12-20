@@ -74,18 +74,98 @@
     let checked_IdList = [];
     let checked_UserNameList = [];
     let block_postIdList = [];
-    
+
+    const x_update_type = {
+        auto: 0,
+        default: 1,
+        update_2026_12: 2
+    };
+    const POST_SELECTOR_2026_12 = '[role="article"][data-href*="/status/"]';
+    const TREND_SELECTOR_2026_12 = '[role="link"][data-href*="/search?"]';
+
+    let x_update_type_value = x_update_type.auto;
+
     function TwitterSearchBlockMain(){
         OptionLoad_run();
     }
 
+    /**
+     * オプション設定（STYLE_UPDATE_TYPE）に従って動作バージョンを決定し、決定後に処理を実行する
+     * 自動判定の場合は画面の描画が進み判定できるようになるまで待機する
+     * @param {*} cb 動作バージョン決定後に実行する処理
+     */
+    function UpdateTypeSet(cb) {
+        switch(X_OPTION.STYLE_UPDATE_TYPE) {
+            case x_update_type.default:
+            case x_update_type.update_2026_12:
+                x_update_type_value = X_OPTION.STYLE_UPDATE_TYPE;
+                break;
+            default: {
+                const detectedType = DetectUpdateType();
+                if(detectedType == null) {
+                    setTimeout(function() { UpdateTypeSet(cb); }, 100);
+                    return;
+                }
+                x_update_type_value = detectedType;
+                break;
+            }
+        }
+        cb();
+    }
+
+    /**
+     * 表示中の画面が旧デザインか2026年12月更新のデザインかを判定する
+     * 文言やクラス名ではなく、アプリの外枠と投稿要素の構造で判定する
+     * @returns 判定結果（x_update_type）、描画前で判定できない場合null
+     */
+    function DetectUpdateType() {
+        // 新デザイン： body直下のアプリ外枠にdata-app-frameがある
+        if(document.querySelector('[data-app-frame], ' + POST_SELECTOR_2026_12) != null) {
+            return x_update_type.update_2026_12;
+        }
+        // 旧デザイン：は初期HTMLの時点から#react-rootを持つ
+        if(document.querySelector('#react-root, article[data-testid="tweet"]') != null) {
+            return x_update_type.default;
+        }
+        return null;
+    }
+
     let targetNode;
     let observer;
+    /**
+     * フィルター処理の再実行が必要か判定する
+     * @param {*} mutations 
+     * @returns 必要（対象要素に更新がある場合）な場合true
+     */
     function hasRelevantTweetMutation(mutations) {
         if (!Array.isArray(mutations) || mutations.length === 0) {
             return false;
         }
 
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12;
+                return mutations.some(mutation => {
+                    const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
+                    if(target instanceof Element && target.closest(selector)){
+                        return true;
+                    }
+                    return mutation.type === "childList" && Array.from(mutation.addedNodes).some(node =>
+                        node instanceof Element && (node.matches(selector) || node.querySelector(selector))
+                    );
+                });
+            }
+            default:
+                return hasRelevantTweetMutationDefault(mutations);
+        }
+    }
+
+    /**
+     * フィルター処理の再実行が必要か判定する（旧レイアウトのみで使用）
+     * @param {*} mutations 
+     * @returns 必要（対象要素に更新がある場合）な場合true
+     */
+    function hasRelevantTweetMutationDefault(mutations) {
         const tweetSelector = 'article[data-testid="tweet"]';
         const cardMediaSelector = 'div[data-testid="card.wrapper"]';
         const trendSelector = 'div[data-testid="trend"]';
@@ -157,6 +237,9 @@
         targetNode = null;
     }
 
+    /**
+     * タイムラインの更新監視を開始する
+     */
     function ObserverStart() {
         if(observer) {
             observer.disconnect();
@@ -165,15 +248,31 @@
         targetNode = getPostViewLine();
         if(targetNode == null || targetNode == undefined) {
             targetNode = null;
-            setTimeout(ObserverStart, 50);
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    // main の出現は ObserverActive で再確認する
+                    break;
+                default:
+                    setTimeout(ObserverStart, 50);
+                    break;
+            }
             return;
         }
         const config = { childList: true, characterData: true, subtree: true };
         observer = new MutationObserver(HandleObserverMutations);
         observer.observe(targetNode, config);
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                // main が投稿を含んだ状態で挿入・差し替えされた場合も処理する
+                MainLoopX();
+                break;
+        }
     }
 
-    function ObserverActiveCheck() {
+    /**
+     * タイムラインの更新監視が有効か確認し、必要に応じて再設定する
+     */
+    function ObserverActive() {
         if(observer != null && observer != undefined) {
             const latestTargetNode = getPostViewLine();
             if(targetNode == null || !targetNode.isConnected || (latestTargetNode != null && latestTargetNode != targetNode)) {
@@ -183,7 +282,7 @@
         if(observer == null || observer == undefined) {
             ObserverStart();
         }
-        setTimeout(ObserverActiveCheck, 500);
+        setTimeout(ObserverActive, 500);
     }
 
     function SafeListLoad(cb){
@@ -252,6 +351,7 @@
             }
             if(r == void 0){r = {};}
             X_OPTION = {};
+            X_OPTION.STYLE_UPDATE_TYPE = getOptionPram(r.STYLE_UPDATE_TYPE, x_update_type.auto, TYPE_INTEGER);
             X_OPTION.BLOCK_WORDS = getOptionPram(r.BLOCK_WORDS, [], TYPE_ARRAY);
             X_OPTION.MUTE_ACCOUNT_NAME = getOptionPram(r.MUTE_ACCOUNT_NAME, [], TYPE_ARRAY);
             X_OPTION.MUTE_USER_NAME = getOptionPram(r.MUTE_USER_NAME, [], TYPE_ARRAY);
@@ -333,23 +433,32 @@
                 }
             }
 
-            chrome.storage.local.get(["XFILTER_ON_CLASS"]).then((result) => {
-                let c;
-                try{
-                    if(result.XFILTER_ON_CLASS != void 0){
-                        c = JSON.parse(result.XFILTER_ON_CLASS);
-                    } else {
+            UpdateTypeSet(function(){
+                chrome.storage.local.get(["XFILTER_ON_CLASS"]).then((result) => {
+                    let c;
+                    try{
+                        if(result.XFILTER_ON_CLASS != void 0){
+                            c = JSON.parse(result.XFILTER_ON_CLASS);
+                        } else {
+                            c = {};
+                        }
+                    } catch(e){
+                        console.warn(e);
                         c = {};
                     }
-                } catch(e){
-                    console.warn(e);
-                    c = {};
-                }
-                X_OPTION.POST_CLASS = getOptionPram(c, X_OPTION.POST_CLASS, TYPE_ARRAY);
-                MainLoopX();
-                ObserverActiveCheck();
+                    X_OPTION.POST_CLASS = getOptionPram(c, X_OPTION.POST_CLASS, TYPE_ARRAY);
+                    switch(x_update_type_value) {
+                        case x_update_type.update_2026_12:
+                            ObserverActive();
+                            break;
+                        default:
+                            MainLoopX();
+                            ObserverActive();
+                            break;
+                    }
+                });
+                FollowTabCheck();
             });
-            FollowTabCheck();
         });
     }
 
@@ -435,28 +544,44 @@
         }
     }
 
+    /**
+     * 取得出来たポストを配列として返します
+     * @returns ポストの配列
+     */
     function getPostList() {
         let postList = [];
-        if(postClass_Hierarchy == null || postClass_Hierarchy == void 0){
-            postClass_Hierarchy = getPostClass();
-        }
-        if(postClass_Hierarchy == void 0){
-            return postList;
-        }
-        if(postClass_Hierarchy[0] == TWEET_DATA){
-            postList = [];
-            let allDiv = document.getElementsByTagName("article");
-            for(let i=0;i<allDiv.length;i++){
-                if(allDiv[i].dataset.testid == TWEET_DATA){
-                    postList.push(allDiv[i]);
-                }
+        switch(x_update_type_value){
+            case x_update_type.update_2026_12: {
+                postList = Array.from(document.querySelectorAll(POST_SELECTOR_2026_12));
+                postClass_Hierarchy = [POST_SELECTOR_2026_12, 0, "div"];
+                break;
             }
-        } else {
-            postList = document.getElementsByClassName(postClass_Hierarchy[0]);
+            default:
+                if(postClass_Hierarchy == null || postClass_Hierarchy == void 0){
+                    postClass_Hierarchy = getPostClass();
+                }
+                if(postClass_Hierarchy == void 0){
+                    return postList;
+                }
+                if(postClass_Hierarchy[0] == TWEET_DATA){
+                    postList = [];
+                    let allDiv = document.getElementsByTagName("article");
+                    for(let i=0;i<allDiv.length;i++){
+                        if(allDiv[i].dataset.testid == TWEET_DATA){
+                            postList.push(allDiv[i]);
+                        }
+                    }
+                } else {
+                    postList = document.getElementsByClassName(postClass_Hierarchy[0]);
+                }
+                break;
         }
         return postList;
     }
 
+    /**
+     * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告も表示します
+     */
     function CardLinkEmphasis(){
         let a;
         let cardList = [];
@@ -464,29 +589,50 @@
         let labeltxt = "";
         let linkDomain = "";
         let viewDomain = "";
-        b = document.getElementsByTagName("div");
-
-        a = document.getElementsByTagName("div");
-        for(let i=0;i<a.length;i++){
-            if(a[i].dataset.testid != void 0 && a[i].dataset.testid == LINK_IMG_STR){
-                linkDomain = "";
-                viewDomain = "";
-                if(0 < a[i].getElementsByTagName("a").length && a[i].getElementsByTagName("a")[0].ariaLabel != null){
-                    linkDomain = a[i].getElementsByTagName("a")[0].href;
-                    viewDomain = getDomainFromText(a[i].getElementsByTagName("a")[0].ariaLabel) || "";
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const cards = document.querySelectorAll(POST_SELECTOR_2026_12 + ' [id$="-attachments"] a[href^="https://t.co/"]:has(img, video)');
+                for(const card of cards){
+                    const domain = getDisplayDomain(card);
+                    if(domain){
+                        cardList.push([card, domain, card.href]);
+                    }
                 }
-                cardList.push([a[i], viewDomain, linkDomain]);
+                break;
             }
+            default:
+                b = document.getElementsByTagName("div");
+
+                a = document.getElementsByTagName("div");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].dataset.testid != void 0 && a[i].dataset.testid == LINK_IMG_STR){
+                        linkDomain = "";
+                        viewDomain = "";
+                        if(0 < a[i].getElementsByTagName("a").length && a[i].getElementsByTagName("a")[0].ariaLabel != null){
+                            linkDomain = a[i].getElementsByTagName("a")[0].href;
+                            viewDomain = getDomainFromText(a[i].getElementsByTagName("a")[0].ariaLabel) || "";
+                        }
+                        cardList.push([a[i], viewDomain, linkDomain]);
+                    }
+                }
+                break;
         }
 
         for(let i=0;i<cardList.length;i++){
-            labeltxt = "";
-            b = cardList[i][0].getElementsByTagName("a");
-            for(let q=0;q<b.length;q++){
-                if(b[q] != void 0 && b[q].ariaLabel != null && b[q].ariaLabel.includes(".")){
-                    labeltxt = getDomainFromText(b[q].ariaLabel) || "";
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    labeltxt = cardList[i][1];
                     break;
-                }
+                default:
+                    labeltxt = "";
+                    b = cardList[i][0].getElementsByTagName("a");
+                    for(let q=0;q<b.length;q++){
+                        if(b[q] != void 0 && b[q].ariaLabel != null && b[q].ariaLabel.includes(".")){
+                            labeltxt = getDomainFromText(b[q].ariaLabel) || "";
+                            break;
+                        }
+                    }
+                    break;
             }
             if(cardList[i][0].getElementsByClassName("XGarIO3t").length == 0) {
                 const videoCheck = isVideoCard(cardList[i][0]);
@@ -537,7 +683,6 @@
                     if(X_OPTION.LINK_CARD_URL_VIEW){
                         UrlDomainCheck(cardList[i]);
                     }
-                    break;
                 }
             }
         }
@@ -563,14 +708,33 @@
         return null;
     }
 
+    /**
+     * リンクカードのURL要素（aタグ）を取得します
+     * @param {*} card リンクカードの情報
+     * @returns 
+     */
     function getCardLink(card) {
-        let aList = card.parentElement.parentElement.getElementsByTagName("a");
-        for(const item of aList){
-            if((item.ariaLabel == void 0 || item.ariaLabel.trim() == "" || !item.ariaLabel.includes(".")) && item.href.startsWith("http")){
-                return item;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // カード画像と表示ドメインは同じ短縮URLを持つ別々のリンク
+                const attachments = card.closest('[id$="-attachments"]');
+                if(!attachments){ return null; }
+                for(const link of attachments.querySelectorAll('a[href]')){
+                    if(link.href === card.href && !link.querySelector("img, video")){
+                        return link;
+                    }
+                }
+                return null;
             }
+            default:
+                let aList = card.parentElement.parentElement.getElementsByTagName("a");
+                for(const item of aList){
+                    if((item.ariaLabel == void 0 || item.ariaLabel.trim() == "" || !item.ariaLabel.includes(".")) && item.href.startsWith("http")){
+                        return item;
+                    }
+                }
+                return null;
         }
-        return null;
     }
 
     function getNodeText(node) {
@@ -586,6 +750,11 @@
         return text;
     }
 
+    /**
+     * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告を表示（オプションがONの場合）
+     * URLは非同期で取得（表示URLではなくアクセス先のURLを表示）
+     * @param {*} cardData リンクカードのデータ
+     */
     function UrlDomainCheck(cardData) {
         if(cardData[0].dataset.urlWkxChecked === "true"){
             return;
@@ -608,6 +777,14 @@
             let link_icon = cardData[0].getElementsByClassName(CLASS_LINK_ICON);
             let link_text = cardData[0].getElementsByClassName(CLASS_LINK_TEXT);
             let linka_a = getCardLink(cardData[0]);
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    // 取得待ちの間にカードが再描画された場合は何もしない
+                    if(!linka_a?.isConnected){
+                        return;
+                    }
+                    break;
+            }
             cardLink_id_count++;
             
             let urlSpan = document.createElement('span');
@@ -1154,7 +1331,28 @@
         return null;
     }
     
+    /**
+     * カードに表示されているドメイン文字列を取得します
+     * @param {*} linkElement リンク要素
+     * @returns {string|null} カードに表示されているドメイン文字列、取得できない場合はnull
+     */
     function getDisplayDomain(linkElement){
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const label = linkElement.querySelector("img, video") ? getCardLink(linkElement) : linkElement;
+                return getDomainFromText(label?.textContent);
+            }
+            default:
+                return getDisplayDomainDefault(linkElement);
+        }
+    }
+
+    /**
+     * カードに表示されているドメイン文字列を取得します（旧バージョンでのみ使用）
+     * @param {*} linkElement リンク要素
+     * @returns {string|null} カードに表示されているドメイン文字列、取得できない場合はnull
+     */
+    function getDisplayDomainDefault(linkElement){
         let text = "";
         if(linkElement.ariaLabel){
             text = linkElement.ariaLabel.split(" ")[0].trim();
@@ -1466,6 +1664,10 @@
         return false;
     }
     
+    /**
+     * 引数として渡されたポストをミュートします
+     * @param {*} post ポストデータ
+     */
     function PostBlock(post){
         if(postHiddenStop){
             return;
@@ -1480,7 +1682,15 @@
             }
             // カウントから除外した場合でも非表示は実行（
             post_parent.style.visibility = "hidden";
-            post_parent.style.height = "0px";
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    // 投稿自体に上下の余白があるため、高さだけでは空白が残る
+                    post_parent.style.display = "none";
+                    break;
+                default:
+                    post_parent.style.height = "0px";
+                    break;
+            }
             post_parent.setAttribute(DATA_XFILTER_HIDDEN, "true");
             if(X_OPTION.BLOCK_COUNT_VIEW){
                 BlockCount();
@@ -1623,13 +1833,24 @@
         return str;
     }
 
+    /**
+     * ミュートされたポストを解除します
+     */
     function PostBlockRelease() {
         let postList = getPostList();
         for(const post of postList){
             let post_parent = getPostParent(post, postClass_Hierarchy[1]);
             if(post_parent.getAttribute(DATA_XFILTER_HIDDEN) == "true"){
-                post_parent.style.visibility = "visible";
-                post_parent.style.height = "";
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12:
+                        post_parent.style.visibility = "";
+                        post_parent.style.display = "";
+                        break;
+                    default:
+                        post_parent.style.visibility = "visible";
+                        post_parent.style.height = "";
+                        break;
+                }
                 post_parent.removeAttribute(DATA_XFILTER_HIDDEN);
             }
         }
@@ -1676,15 +1897,25 @@
         }
     }
     
+    /**
+     * ポストに含まれるハッシュタグの数を返します
+     * @param {*} post ポストデータ
+     * @returns タグの数
+     */
     function TagCount(post){
-        let cnt = 0;
-        let a = post.getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(a[i].href.includes("?src=hashtag_click")){
-                cnt++;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return post.querySelectorAll('a[href^="/hashtag/"], a[href^="https://x.com/hashtag/"]').length;
+            default:
+                let cnt = 0;
+                let a = post.getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].href.includes("?src=hashtag_click")){
+                        cnt++;
+                    }
+                }
+                return cnt;
         }
-        return cnt;
     }
 
     function HashtagStartLine(post){
@@ -1712,12 +1943,26 @@
         return cnt;
     }
     
+    /**
+     * デフォルトアイコンのアカウントかどうかを判定します
+     * @param {*} post ポストデータ
+     * @returns デフォルトアイコンアカウントのポストの場合true
+     */
     function DefaultIcon(post){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("img");
-        for(let i=0;i<a.length;i++){
-            if(a[i].src.endsWith(X_OPTION.DEFAULT_ICON_NAME)){
-                return true;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const user = getPostUserName(post, true);
+                const avatar = user && post.querySelector('a[href="/' + user + '" i] img');
+                return !!avatar?.src && avatar.src.split(/[?#]/)[0].endsWith(X_OPTION.DEFAULT_ICON_NAME);
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("img");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].src.endsWith(X_OPTION.DEFAULT_ICON_NAME)){
+                        return true;
+                    }
+                }
+                break;
         }
     }
     
@@ -1731,29 +1976,50 @@
 
     function getTrend(){
         let trend = new Array();
-        let doc = document.getElementsByTagName("div");
-        for(let i=0;i<doc.length;i++){
-            if(doc[i].dataset.testid == "trend"){
-                try{
-                    if(doc[i].children[0].children[1].innerText.trim() != ""){
-                        trend.push(doc[i].children[0].children[1].innerText.replace("#", "").toUpperCase());
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                for(const item of document.querySelectorAll(TREND_SELECTOR_2026_12)){
+                    try{
+                        const word = (new URL(item.dataset.href, location.origin).searchParams.get("q") || "").trim().replace(/^"(.*)"$/, "$1").trim();
+                        if(word != ""){
+                            trend.push(word.replace("#", "").toUpperCase());
+                        }
+                    } catch(e){
+                        ;
                     }
-                } catch(e){
-                    ;
                 }
-            }
+                break;
+            default:
+                let doc = document.getElementsByTagName("div");
+                for(let i=0;i<doc.length;i++){
+                    if(doc[i].dataset.testid == "trend"){
+                        try{
+                            if(doc[i].children[0].children[1].innerText.trim() != ""){
+                                trend.push(doc[i].children[0].children[1].innerText.replace("#", "").toUpperCase());
+                            }
+                        } catch(e){
+                            ;
+                        }
+                    }
+                }
+                break;
         }
         return trend;
     }
 
     function isTrendPageLoadingEnd(){
-        let doc = document.getElementsByTagName("div");
-        for(let i=0;i<doc.length;i++){
-            if(doc[i].dataset.testid == "trend"){
-                return true;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return document.querySelector(TREND_SELECTOR_2026_12) != null;
+            default:
+                let doc = document.getElementsByTagName("div");
+                for(let i=0;i<doc.length;i++){
+                    if(doc[i].dataset.testid == "trend"){
+                        return true;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     function isTrendPage(){
@@ -1790,7 +2056,26 @@
         return emojiRegex.test(cleaned);
     }
 
+    /**
+     * リンクカードが動画要素かどうかを確認します
+     * @param {*} card リンクカード
+     * @returns ビデオカードであればtrue
+     */
     function isVideoCard(card) {
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return card ? card.querySelector("video") != null : null;
+            default:
+                return isVideoCardDefault(card);
+        }
+    }
+
+    /**
+     * リンクカードが動画要素かどうかを確認します（旧バージョンのみ使用）
+     * @param {*} card リンクカード
+     * @returns ビデオカードであればtrue
+     */
+    function isVideoCardDefault(card) {
         try {
             if (card == null) { return null; }
             if (card.dataset == null) { return null; }
@@ -2291,40 +2576,78 @@
     /* ポストの本文を絵文字含めて取得 */
     function getPostText(post) {
         let t = getPostTextTag(post);
-        if(t != null){
-            let res = "";
-            (function walk(node){
-                if(!node){ return; }
-                if(node.nodeType === Node.TEXT_NODE){
-                    res += node.textContent;
-                    return;
-                }
-                if(node.nodeType === Node.ELEMENT_NODE){
-                    if(node.tagName === "BR"){
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                let res = "";
+                const walker = document.createTreeWalker(t, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+                for(let node = walker.nextNode(); node; node = walker.nextNode()){
+                    if(node.nodeType === Node.TEXT_NODE){
+                        res += node.textContent;
+                    } else if(node.tagName === "BR"){
                         res += "\n";
-                        return;
-                    }
-                    if(node.tagName === "IMG"){
+                    } else if(node.tagName === "IMG"){
                         res += node.alt || node.title || "";
-                        return;
                     }
                 }
-                for(let i=0;i<node.childNodes.length;i++){
-                    walk(node.childNodes[i]);
+                return res;
+            }
+            default:
+                if(t != null){
+                    let res = "";
+                    (function walk(node){
+                        if(!node){ return; }
+                        if(node.nodeType === Node.TEXT_NODE){
+                            res += node.textContent;
+                            return;
+                        }
+                        if(node.nodeType === Node.ELEMENT_NODE){
+                            if(node.tagName === "BR"){
+                                res += "\n";
+                                return;
+                            }
+                            if(node.tagName === "IMG"){
+                                res += node.alt || node.title || "";
+                                return;
+                            }
+                        }
+                        for(let i=0;i<node.childNodes.length;i++){
+                            walk(node.childNodes[i]);
+                        }
+                    })(t);
+                    return res;
                 }
-            })(t);
-            return res;
+            break;
         }
     }
 
+    // 自動生成されるIDの接頭辞には依存せず、投稿自身が参照する要素だけを取得する
+    function getPostLabelElement(post, name){
+        const labelIds = (post.getAttribute("aria-labelledby") || "").split(/\s+/);
+        const id = labelIds.find(id => id.endsWith("-" + name));
+        return id ? post.querySelector("#" + CSS.escape(id)) : null;
+    }
+
     function getPostTextTag(post){
-        let r = post.getElementsByTagName("div");
-        for(let i=0;i<r.length;i++){
-            if(r[i].dataset.testid == TWEET_TEXT){
-                return r[i];
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // 通常ポスト（role="article"）は aria-labelledby で本文要素（id末尾が"-text"）を参照している
+                // 本文が見つからない場合に引用ポストの本文を拾わないよう、他の要素は探さない
+                if(post.getAttribute("role") === "article"){
+                    return getPostLabelElement(post, "text") || document.createElement("span");
+                }
+                // 引用ポストは本文IDを持たないため、言語属性付きの本文コンテナから取得する
+                return post.querySelector('[dir="auto"][lang]') || document.createElement("span");
             }
+            default:
+                let r = post.getElementsByTagName("div");
+                for(let i=0;i<r.length;i++){
+                    if(r[i].dataset.testid == TWEET_TEXT){
+                        return r[i];
+                    }
+                }
+                return document.createElement("div");
+            break;
         }
-        return document.createElement("div");
     }
 
     function getTrendWordCount(text){
@@ -2345,25 +2668,40 @@
         return url;
     }
 
+    // 引用や添付メディアのリンクではなく、投稿自身のURLから取得する
+    function getPostStatusParts(post) {
+        return post.dataset.href?.match(/^(?:https:\/\/(?:x|twitter)\.com)?\/(?<user>[A-Za-z0-9_]{1,15})\/status\/(?<id>\d+)(?:[/?#]|$)/)?.groups;
+    }
+
+    /**
+     * ポストIDを取得します（status/の後ろの数値）
+     * @param {*} post ポストデータ
+     * @returns ポストID、取得出来ない場合null
+     */
     function getPostId(post) {
-        try {
-            // ポスト内のすべてのリンクを取得
-            const links = post.querySelectorAll('a[href*="/status/"]');
-            
-            for (let link of links) {
-                const href = link.getAttribute('href');
-                if (href) {
-                    // status/の後ろの数値を抽出
-                    const match = href.match(/\/status\/(\d+)/);
-                    if (match && match[1]) {
-                        return match[1];
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return getPostStatusParts(post)?.id || null;
+            default:
+                try {
+                    // ポスト内のすべてのリンクを取得
+                    const links = post.querySelectorAll('a[href*="/status/"]');
+
+                    for (let link of links) {
+                        const href = link.getAttribute('href');
+                        if (href) {
+                            // status/の後ろの数値を抽出
+                            const match = href.match(/\/status\/(\d+)/);
+                            if (match && match[1]) {
+                                return match[1];
+                            }
+                        }
                     }
+                } catch (e) {
+                    console.warn('Error in getPostId:', e);
                 }
-            }
-        } catch (e) {
-            console.warn('Error in getPostId:', e);
+                return null;
         }
-        return null;
     }
 
     /* 指定ユーザーのポスト数をカウント */
@@ -2371,25 +2709,37 @@
         return checked_UserNameList.filter(item => item === userId).length;
     }
 
+    /**
+     * ポストが認証済みアカウントから投稿された物かを確認
+     * @param {*} post ポストデータ
+     * @returns 認証済みアカウントの場合true
+     */
     function isVerified(post){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("svg");
-        let t;
-        for(let i=0;i<a.length;i++){
-            if(a[i].dataset.testid == "icon-verified"){
-                t = a[i];
-                while(t != null && t != void 0 && t.role != "article"){
-                    if(t.role == "link" &&  t.tagName.toLowerCase() == "div"){
-                        return false;
-                    }
-                    t = t.parentElement;
-                }
-                if(getComputedStyle(a[i]).color != "rgb(29, 155, 240)"){
-                    return false;
-                }
-                return true;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const author = getPostLabelElement(post, "author");
+                return !!author?.querySelector('svg use[href*="#icon-verified-premium"]');
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("svg");
+                let t;
+                for(let i=0;i<a.length;i++){
+                    if(a[i].dataset.testid == "icon-verified"){
+                        t = a[i];
+                        while(t != null && t != void 0 && t.role != "article"){
+                            if(t.role == "link" &&  t.tagName.toLowerCase() == "div"){
+                                return false;
+                            }
+                            t = t.parentElement;
+                        }
+                        if(getComputedStyle(a[i]).color != "rgb(29, 155, 240)"){
+                            return false;
+                        }
+                        return true;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     function isDialog(post){
@@ -2418,52 +2768,71 @@
     /* ポストからユーザー名を取得 */
     /* dltAtがtrueのときはユーザー名から@を削除して返却 */
     function getPostUserName(post, dltAt){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(a[i].href.split("/")[a[i].href.split("/").length-1].replace("/", "").trim() == a[i].innerText.replace("@", "")){
-                if(dltAt){
-                    return a[i].innerText.replace("@", "");
-                } else {
-                    return a[i].innerText;
-                }
-                
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const user = getPostStatusParts(post)?.user || "";
+                return user && !dltAt ? "@" + user : user;
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].href.split("/")[a[i].href.split("/").length-1].replace("/", "").trim() == a[i].innerText.replace("@", "")){
+                        if(dltAt){
+                            return a[i].innerText.replace("@", "");
+                        } else {
+                            return a[i].innerText;
+                        }
+
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * ポスト本体のURLを取得します
+     * @param {*} post ポストデータ
+     * @returns ポストURL、取得出来ない場合null
+     */
     function getPostUrl(post){
-        let a = post.getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(0 < a[i].getElementsByTagName("time").length){
-                return a[i].href;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const status = getPostStatusParts(post);
+                return status ? "https://x.com/" + status.user + "/status/" + status.id : null;
             }
-        }
-
-        try{
-            const links = post.querySelectorAll('a[href*="/status/"]');
-            for(const link of links){
-                const href = link.getAttribute('href');
-                if(!href){ continue; }
-                const m = href.match(/\/status\/(\d+)/);
-                if(m && m[1]){
-                    let cleanHref = href.split('?')[0].replace(/\/analytics(?:\/.*)?$/, "");
-                    if(cleanHref.startsWith('/')){
-                        return 'https://x.com' + cleanHref;
+            default:
+                let a = post.getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(0 < a[i].getElementsByTagName("time").length){
+                        return a[i].href;
                     }
-                    return cleanHref;
                 }
-            }
-        } catch(e){
-            ;
-        }
 
-        const id = getPostId(post);
-        const user = getPostUserName(post, true);
-        if(id && user){
-            return 'https://x.com/' + user + '/status/' + id;
+                try{
+                    const links = post.querySelectorAll('a[href*="/status/"]');
+                    for(const link of links){
+                        const href = link.getAttribute('href');
+                        if(!href){ continue; }
+                        const m = href.match(/\/status\/(\d+)/);
+                        if(m && m[1]){
+                            let cleanHref = href.split('?')[0].replace(/\/analytics(?:\/.*)?$/, "");
+                            if(cleanHref.startsWith('/')){
+                                return 'https://x.com' + cleanHref;
+                            }
+                            return cleanHref;
+                        }
+                    }
+                } catch(e){
+                    ;
+                }
+
+                const id = getPostId(post);
+                const user = getPostUserName(post, true);
+                if(id && user){
+                    return 'https://x.com/' + user + '/status/' + id;
+                }
+                return null;
         }
-        return null;
     }
 
     function AccountSpaceCount(post){
@@ -2471,37 +2840,69 @@
         return (name.trim().match(/[ \u3000][ぁ-んァ-ヶー一-龯]/g) || []).length;
     }
 
+    /**
+     * ポストのアカウントネーム（表示名）を取得します（@から始まらない方）
+     * @param {*} post ポストデータ
+     * @returns ポストのアカウントネーム、取得出来ない場合空文字
+     */
     function getPostAccountName(post){
-        let a = post.getElementsByTagName("a");
-        let postId = getPostUserName(post, true);
-        for(let i=0;i<a.length;i++){
-            if(a[i].role == "link" && a[i].href.endsWith(postId) && a[i].innerText.trim() != ""){
-                return a[i].innerText;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const author = getPostLabelElement(post, "author");
+                return author?.querySelector('a[href] [dir="auto"]')?.textContent.trim() || "";
             }
+            default:
+                let a = post.getElementsByTagName("a");
+                let postId = getPostUserName(post, true);
+                for(let i=0;i<a.length;i++){
+                    if(a[i].role == "link" && a[i].href.endsWith(postId) && a[i].innerText.trim() != ""){
+                        return a[i].innerText;
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * 現在の検索ワードを取得します（
+     * @returns 現在の検索ワード、取得出来ない場合空文字
+     */
     function getSearchWord() {
-        if(document.getElementById("typeaheadDropdown-3") != null){ return "";}
-        let input_lst = document.getElementsByTagName("input");
-        for(const item of input_lst){
-            if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                return item.value.trim();
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                // 入力途中の文字列ではなく、表示中の検索結果のクエリを使う
+                return new URL(location.href).searchParams.get("q")?.trim() || "";
+            default:
+                if(document.getElementById("typeaheadDropdown-3") != null){ return "";}
+                let input_lst = document.getElementsByTagName("input");
+                for(const item of input_lst){
+                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
+                        return item.value.trim();
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * 現在、検索ワードが入力中かどうかを判定します（入力欄にフォーカスがあるかどうか）
+     * @returns 検索ワード入力中の場合true
+     */
     function isSearchWordEditing() {
-        if(document.getElementById("typeaheadDropdown-3") != null){ return true;}
-        let input_lst = document.getElementsByTagName("input");
-        for(const item of input_lst){
-            if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                return item === document.activeElement;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                // 検索ワードは入力欄ではなくURLから取得するため、入力中かどうかを考慮する必要はない
+                return false;
+            default:
+                if(document.getElementById("typeaheadDropdown-3") != null){ return true;}
+                let input_lst = document.getElementsByTagName("input");
+                for(const item of input_lst){
+                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
+                        return item === document.activeElement;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     /*
@@ -2583,8 +2984,17 @@
         return res;
     }
 
+    /*
+     * 投稿の表示行を取得します
+     * - Return: 投稿の表示行の要素
+     */
     function getPostViewLine() {
-        return document.querySelector('[data-testid="primaryColumn"]');
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return document.querySelector('main');
+            default:
+                return document.querySelector('[data-testid="primaryColumn"]');
+        }
     }
 
     /*
@@ -2603,12 +3013,21 @@
     }
 
     function isPostTree(post) {
-        const tweet = post.closest('[data-testid="tweet"]');
-        if (!tweet) return false;
-        const avatar = tweet.querySelector('[data-testid="Tweet-User-Avatar"]');
-        if (!avatar) return false;
-        const avatarColumn = avatar.parentElement;
-        return avatarColumn.children.length > 1;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // 会話ツリーの場合、アイコンの列に前後のポストとつなぐ線の要素が追加される
+                const avatar = post.querySelector('[data-post-avatar]');
+                if (!avatar || avatar.closest('[data-slot="embedded-tweet-frame"]')) return false;
+                return avatar.parentElement.children.length > 1;
+            }
+            default:
+                const tweet = post.closest('[data-testid="tweet"]');
+                if (!tweet) return false;
+                const avatar = tweet.querySelector('[data-testid="Tweet-User-Avatar"]');
+                if (!avatar) return false;
+                const avatarColumn = avatar.parentElement;
+                return avatarColumn.children.length > 1;
+        }
     }
 
     function isAutoTranslationPost(post, checkQuotedPost = false) {
@@ -2636,115 +3055,155 @@
 
     /* ポスト本体（引用元を除く）が自動翻訳されているか判定 */
     function isSelfAutoTranslationPost(post) {
-        let isTranslated = false;
-        try {
-            if (!post) {
-                return isTranslated;
-            }
-
-            const tweetText = post.querySelector('[data-testid="tweetText"]');
-            if (!tweetText) {
-                return isTranslated;
-            }
-
-            const translationBlock = tweetText.previousElementSibling;
-            if (!translationBlock) {
-                return isTranslated;
-            }
-
-            const buttons = translationBlock.getElementsByTagName('button');
-
-            if (buttons.length === 0) {
-                return isTranslated;
-            }
-
-            const svg = getTranslationIconSvg(translationBlock);
-            if (!svg) {
-                return isTranslated;
-            }
-
-            for (const button of buttons) {
-                if ((svg.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                    continue;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                try {
+                    return !!post && getAutoTranslationIcon2026_12(post, false) != null;
+                } catch (e) {
+                    return false;
                 }
+            default:
+                let isTranslated = false;
+                try {
+                    if (!post) {
+                        return isTranslated;
+                    }
 
-                const textElements = translationBlock.querySelectorAll('span, div');
-                let hasTextBetween = false;
+                    const tweetText = post.querySelector('[data-testid="tweetText"]');
+                    if (!tweetText) {
+                        return isTranslated;
+                    }
 
-                for (const textElement of textElements) {
-                    if (textElement.contains(svg) || textElement.contains(button)) {
-                        continue;
+                    const translationBlock = tweetText.previousElementSibling;
+                    if (!translationBlock) {
+                        return isTranslated;
                     }
-                    if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                        continue;
+
+                    const buttons = translationBlock.getElementsByTagName('button');
+
+                    if (buttons.length === 0) {
+                        return isTranslated;
                     }
-                    if ((textElement.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                        continue;
+
+                    const svg = getTranslationIconSvg(translationBlock);
+                    if (!svg) {
+                        return isTranslated;
                     }
-                    if (textElement.textContent && textElement.textContent.trim() !== '') {
-                        hasTextBetween = true;
-                        break;
+
+                    for (const button of buttons) {
+                        if ((svg.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                            continue;
+                        }
+
+                        const textElements = translationBlock.querySelectorAll('span, div');
+                        let hasTextBetween = false;
+
+                        for (const textElement of textElements) {
+                            if (textElement.contains(svg) || textElement.contains(button)) {
+                                continue;
+                            }
+                            if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                                continue;
+                            }
+                            if ((textElement.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                                continue;
+                            }
+                            if (textElement.textContent && textElement.textContent.trim() !== '') {
+                                hasTextBetween = true;
+                                break;
+                            }
+                        }
+
+                        if (hasTextBetween) {
+                            isTranslated = true;
+                            break;
+                        }
                     }
+
+                    return isTranslated;
+                } catch (e) {
+                    return false;
                 }
-
-                if (hasTextBetween) {
-                    isTranslated = true;
-                    break;
-                }
-            }
-
-            return isTranslated;
-        } catch (e) {
-            return false;
         }
     }
 
     function isQuotedAutoTranslationPost(quotedPost) {
-        try {
-            if (!quotedPost) {
-                return false;
-            }
-
-            const tweetText = quotedPost.querySelector('[data-testid="tweetText"]');
-            if (!tweetText) {
-                return false;
-            }
-
-            const translationBlock = tweetText.previousElementSibling;
-            if (!translationBlock) {
-                return false;
-            }
-
-            if (translationBlock.querySelector('[data-testid]')) {
-                return false;
-            }
-
-            if (translationBlock.querySelector('a, button, [role="button"], [role="link"]')) {
-                return false;
-            }
-
-            const svg = getTranslationIconSvg(translationBlock);
-            if (!svg) {
-                return false;
-            }
-
-            const textElements = translationBlock.querySelectorAll('span, div');
-            for (const textElement of textElements) {
-                if (textElement.contains(svg)) {
-                    continue;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                try {
+                    return !!quotedPost && getAutoTranslationIcon2026_12(quotedPost, true) != null;
+                } catch (e) {
+                    return false;
                 }
-                if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                    continue;
-                }
-                if (textElement.textContent && textElement.textContent.trim() !== '') {
-                    return true;
-                }
-            }
+            default:
+                try {
+                    if (!quotedPost) {
+                        return false;
+                    }
 
-            return false;
-        } catch (e) {
-            return false;
+                    const tweetText = quotedPost.querySelector('[data-testid="tweetText"]');
+                    if (!tweetText) {
+                        return false;
+                    }
+
+                    const translationBlock = tweetText.previousElementSibling;
+                    if (!translationBlock) {
+                        return false;
+                    }
+
+                    if (translationBlock.querySelector('[data-testid]')) {
+                        return false;
+                    }
+
+                    if (translationBlock.querySelector('a, button, [role="button"], [role="link"]')) {
+                        return false;
+                    }
+
+                    const svg = getTranslationIconSvg(translationBlock);
+                    if (!svg) {
+                        return false;
+                    }
+
+                    const textElements = translationBlock.querySelectorAll('span, div');
+                    for (const textElement of textElements) {
+                        if (textElement.contains(svg)) {
+                            continue;
+                        }
+                        if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                            continue;
+                        }
+                        if (textElement.textContent && textElement.textContent.trim() !== '') {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                } catch (e) {
+                    return false;
+                }
         }
+    }
+
+    /**
+     * 自動翻訳の表示に使われているGrokアイコンを取得します（新レイアウトのみで使用）
+     * 「このポストを説明する」ボタン等、ボタン・リンク内のGrokアイコンは対象外
+     * @param {*} root 検索対象の要素（ポストまたは引用ポスト）
+     * @param {*} includeQuoted trueの場合、root内の引用ポストのアイコンも対象とする
+     * @returns 自動翻訳アイコンの要素、存在しない場合null
+     */
+    function getAutoTranslationIcon2026_12(root, includeQuoted) {
+        for (const icon of root.querySelectorAll('svg[data-icon="icon-logo-grok"]')) {
+            const control = icon.closest('button, a, [role="button"], [role="group"]');
+            if (control && root.contains(control)) {
+                continue;
+            }
+            const quotedFrame = icon.closest('[data-slot="embedded-tweet-frame"]');
+            if (!includeQuoted && quotedFrame && root.contains(quotedFrame)) {
+                continue;
+            }
+            return icon;
+        }
+        return null;
     }
 
     function getTranslationIconSvg(block) {
@@ -2763,15 +3222,20 @@
 
     function getQuotePostElement(postElement) {
         if (!postElement) return null;
-        const linkElements = postElement.querySelectorAll('[role="link"]');
-        for (const linkEl of linkElements) {
-            const hasUserName = linkEl.querySelector('[data-testid="User-Name"]');
-            
-            if (hasUserName) {
-            return linkEl.parentElement;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return getPostLabelElement(postElement, "attachments")?.querySelector('[role="link"][data-href*="/status/"]') || null;
+            default:
+                const linkElements = postElement.querySelectorAll('[role="link"]');
+                for (const linkEl of linkElements) {
+                    const hasUserName = linkEl.querySelector('[data-testid="User-Name"]');
+
+                    if (hasUserName) {
+                        return linkEl.parentElement;
+                    }
+                }
+                return null;
         }
-        return null;
     }
 
     /*
@@ -2789,19 +3253,54 @@
                 return;
             }
             const target = event.target;
-            if(!(target instanceof Element) || !target.closest('[data-testid="caret"]')){
-                return;
+            let sourcePost;
+            let trigger;
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12: {
+                    if(!(target instanceof Element)){ return; }
+                    trigger = target.closest('button[aria-haspopup="menu"]');
+                    sourcePost = trigger?.closest(POST_SELECTOR_2026_12);
+                    if(!sourcePost || trigger.closest('[data-engagement-action], [role="group"], [role="link"]')){
+                        return;
+                    }
+                    break;
+                }
+                default:
+                    if(!(target instanceof Element) || !target.closest('[data-testid="caret"]')){
+                        return;
+                    }
+                    sourcePost = target.closest('article[data-testid="tweet"]');
+                    break;
             }
 
-            const sourcePost = target.closest('article[data-testid="tweet"]');
             const addMenuItem = function(){
-                const dropdowns = document.querySelectorAll('[data-testid="Dropdown"]');
-                const dropdown = dropdowns[dropdowns.length - 1];
+                let dropdown;
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12: {
+                        // 他のメニューに追加しないよう、開いたボタンと関連付けられたものに限定する
+                        const menuId = trigger.getAttribute("aria-controls");
+                        dropdown = menuId ? document.getElementById(menuId) :
+                            trigger.id && document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(trigger.id) + '"]');
+                        break;
+                    }
+                    default:
+                        const dropdowns = document.querySelectorAll('[data-testid="Dropdown"]');
+                        dropdown = dropdowns[dropdowns.length - 1];
+                        break;
+                }
                 if(!dropdown){
                     return false;
                 }
 
-                const userName = getExtensionMuteMenuUserName(dropdown, sourcePost);
+                let userName;
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12:
+                        userName = getPostUserName(sourcePost, true);
+                        break;
+                    default:
+                        userName = getExtensionMuteMenuUserName(dropdown, sourcePost);
+                        break;
+                }
                 if(!userName){
                     return false;
                 }
@@ -2820,6 +3319,15 @@
                 }
 
                 const extensionMenuItem = menuItems[menuItems.length - 1].cloneNode(true);
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12:
+                        // 複製元のIDやハイライト状態を引き継がないようにする
+                        for(const element of [extensionMenuItem, ...extensionMenuItem.querySelectorAll("[id]")]){
+                            element.removeAttribute("id");
+                        }
+                        extensionMenuItem.removeAttribute("data-highlighted");
+                        break;
+                }
                 extensionMenuItem.dataset.xsfExtensionMuteMenu = "true";
                 extensionMenuItem.dataset.xsfMuteUser = userName.toUpperCase();
                 const menuLabel = "@" + userName + "さんをミュート（拡張機能）";
@@ -2997,7 +3505,12 @@
         if (!quotedPost) {
             return "";
         }
-        return getPostTextTag(quotedPost)?.innerText || "";
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return getPostText(quotedPost);
+            default:
+                return getPostTextTag(quotedPost)?.innerText || "";
+        }
     }
 
     /**
@@ -3009,6 +3522,10 @@
         return getQuotePostElement(post) !== null;
     }
 
+    /**
+     * ポストをクリックした際に新しいウィンドウで開くように設定します
+     * @param {*} post ポストデータ
+     */
     function postTapNewWindow(post) {
         if(!post || post.dataset.xsfPostTapNewWindowAdded === "true"){
             return;
@@ -3042,8 +3559,17 @@
                 return;
             }
 
-            if(target.closest('[data-testid="caret"], [data-testid="reply"], [data-testid="retweet"], [data-testid="like"], [data-testid="bookmark"], [data-testid="videoComponent"], [data-testid="placementTracking"]')){
-                return;
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    if(target.closest('video, [data-press-control], [data-engagement-action]')){
+                        return;
+                    }
+                    break;
+                default:
+                    if(target.closest('[data-testid="caret"], [data-testid="reply"], [data-testid="retweet"], [data-testid="like"], [data-testid="bookmark"], [data-testid="videoComponent"], [data-testid="placementTracking"]')){
+                        return;
+                    }
+                    break;
             }
 
             const postUrl = getPostUrl(post);
@@ -3058,46 +3584,70 @@
         }, true);
     }
 
+    /**
+     * ホーム画面でフォロータブをクリックします
+     * @param {*} retryCount リトライ回数
+     */
     function FollowingTabClick(retryCount = 0) {
         if(followingTabClick) { return; }
-        let tabList, tabs;
-        try {
-            tabList = document.querySelector('[role="tablist"]');
-            if (!tabList) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-                } else {
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const followingTab = getFollowingTab2026_12();
+                if (!followingTab) {
+                    if (retryCount < 10) {
+                        retryCount++;
+                        setTimeout(function() { FollowingTabClick(retryCount); }, 100);
+                    }
                     return false;
                 }
-            }
-            tabs = tabList.querySelectorAll('[role="tab"]');
-            const followingTab = tabs[1];
-            if (!followingTab) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-                } else {
-                    return false;
-                }
-            }
-            if (followingTab.getAttribute('aria-selected') === 'true') {
                 followingTabClick = true;
-                // すでにフォロー中タブが選択されていたら最新クリック処理へ
+                if (followingTab.getAttribute('aria-selected') !== 'true') {
+                    followingTab.click();
+                }
                 SortLatestClick();
                 return;
             }
-            followingTab.click();
-            followingTabClick = true;
-            // クリックできたら最新クリック処理へ
-            SortLatestClick();
-        } catch (e) {
-            if (retryCount < 10) {
-                retryCount++;
-                setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-            } else {
-                return false;
-            }
+            default:
+                let tabList, tabs;
+                try {
+                    tabList = document.querySelector('[role="tablist"]');
+                    if (!tabList) {
+                        if (retryCount < 10) {
+                            retryCount++;
+                            setTimeout(function() { FollowingTabClick(retryCount); }, 100);
+                        } else {
+                            return false;
+                        }
+                    }
+                    tabs = tabList.querySelectorAll('[role="tab"]');
+                    const followingTab = tabs[1];
+                    if (!followingTab) {
+                        if (retryCount < 10) {
+                            retryCount++;
+                            setTimeout(function() { FollowingTabClick(retryCount); }, 100);
+                        } else {
+                            return false;
+                        }
+                    }
+                    if (followingTab.getAttribute('aria-selected') === 'true') {
+                        followingTabClick = true;
+                        // すでにフォロー中タブが選択されていたら最新クリック処理へ
+                        SortLatestClick();
+                        return;
+                    }
+                    followingTab.click();
+                    followingTabClick = true;
+                    // クリックできたら最新クリック処理へ
+                    SortLatestClick();
+                } catch (e) {
+                    if (retryCount < 10) {
+                        retryCount++;
+                        setTimeout(function() { FollowingTabClick(retryCount); }, 100);
+                    } else {
+                        return false;
+                    }
+                }
+                break;
         }
     }
     
@@ -3107,68 +3657,122 @@
         }
     }
 
+    /**
+     * ホーム画面の「フォロー中」タブを取得します（新レイアウトのみで使用）
+     * @returns 「フォロー中」タブの要素、存在しない場合null
+     */
+    function getFollowingTab2026_12() {
+        return document.querySelector('[role="tab"][data-pinned-timeline="following"]') ||
+            document.querySelector('main [role="tablist"]')?.querySelectorAll('[role="tab"]')[1] || null;
+    }
+
     /* ソートメニューの最新項目選択一連処理 */
     function SortLatestClick(retryCount = 0) {
         if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT) { return; }
         if(sortMenuLatestClick) { return; }
-        try {
-            let sortButtons = document.querySelectorAll('[aria-haspopup="menu"]');
-            let sortButton = null;
-            
-            for(let btn of sortButtons) {
-                let tablist = btn.closest('[role="tablist"]');
-                if(tablist) {
-                    sortButton = btn;
-                    break;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // 選択中の「フォロー中」タブ自体が並び替えメニューを開くボタンになっているため、選択されるまで待つ
+                const sortButton = getFollowingTab2026_12();
+                if (!sortButton || sortButton.getAttribute('aria-selected') !== 'true' || sortButton.getAttribute('aria-haspopup') !== 'menu') {
+                    if (retryCount < 30) {
+                        retryCount++;
+                        setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                    }
+                    return;
                 }
-            }
-            
-            if (!sortButton) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                if (sortButton.getAttribute('aria-expanded') !== 'true') {
+                    sortButton.click();
                 }
+                setTimeout(function() { SelectLatestMenuItem(0);}, 15);
                 return;
             }
-            sortButton.click();
-            setTimeout(function() { SelectLatestMenuItem(0);}, 15);
-        } catch (e) {
-            if (retryCount < 10) {
-                retryCount++;
-                setTimeout(function() { SortLatestClick(retryCount); }, 15);
-            }
+            default:
+                try {
+                    let sortButtons = document.querySelectorAll('[aria-haspopup="menu"]');
+                    let sortButton = null;
+            
+                    for(let btn of sortButtons) {
+                        let tablist = btn.closest('[role="tablist"]');
+                        if(tablist) {
+                            sortButton = btn;
+                            break;
+                        }
+                    }
+            
+                    if (!sortButton) {
+                        if (retryCount < 10) {
+                            retryCount++;
+                            setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                        }
+                        return;
+                    }
+                    sortButton.click();
+                    setTimeout(function() { SelectLatestMenuItem(0);}, 15);
+                } catch (e) {
+                    if (retryCount < 10) {
+                        retryCount++;
+                        setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                    }
+                }
+                break;
         }
     }
 
     /* ソートメニューの最新項目選択 */
     function SelectLatestMenuItem(retryCount = 0) {
-        try {
-            let menuItems = document.querySelectorAll('[role="menuitem"], [role="menuitemradio"]');
-            
-            if (menuItems.length === 0) {
-                if (retryCount < 30) {
-                    retryCount++;
-                    setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const followingTab = getFollowingTab2026_12();
+                const menu = followingTab?.id ? document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(followingTab.id) + '"]') : null;
+                const menuItems = menu ? menu.querySelectorAll('[role="menuitemradio"], [role="menuitem"]') : [];
+                if (menuItems.length === 0) {
+                    if (retryCount < 30) {
+                        retryCount++;
+                        setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+                    }
+                    return;
                 }
-                return;
-            }
-            if (menuItems.length < 2) { return false; }
-            let latestMenuItem = menuItems[1];
-            if (latestMenuItem.getAttribute('aria-checked') === 'true') {
+                if (menuItems.length < 2) { return false; }
+                const latestMenuItem = menuItems[0];
                 sortMenuLatestClick = true;
-                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                if (latestMenuItem.getAttribute('aria-checked') === 'true') {
+                    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                    return;
+                }
+                latestMenuItem.click();
                 return;
             }
-            latestMenuItem.click();
-            sortMenuLatestClick = true;
-        } catch (e) {
-            if (retryCount < 30) {
-                retryCount++;
-                setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
-            } else {
-                sortMenuLatestClick = false;
-                return false;
-            }
+            default:
+                try {
+                    let menuItems = document.querySelectorAll('[role="menuitem"], [role="menuitemradio"]');
+            
+                    if (menuItems.length === 0) {
+                        if (retryCount < 30) {
+                            retryCount++;
+                            setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+                        }
+                        return;
+                    }
+                    if (menuItems.length < 2) { return false; }
+                    let latestMenuItem = menuItems[1];
+                    if (latestMenuItem.getAttribute('aria-checked') === 'true') {
+                        sortMenuLatestClick = true;
+                        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                        return;
+                    }
+                    latestMenuItem.click();
+                    sortMenuLatestClick = true;
+                } catch (e) {
+                    if (retryCount < 30) {
+                        retryCount++;
+                        setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+                    } else {
+                        sortMenuLatestClick = false;
+                        return false;
+                    }
+                }
+                break;
         }
     }
 
