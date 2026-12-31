@@ -101,13 +101,11 @@
             case x_update_type.default:
             case x_update_type.update_2026_12:
                 x_update_type_value = styleUpdateType;
-                console.log("STYLE_UPDATE_TYPE:", styleUpdateType);
                 break;
             default: {
                 const detectedType = DetectUpdateType();
                 if(detectedType == null) {
                     setTimeout(function() { UpdateTypeSet(cb); }, 100);
-                    console.log("STYLE_UPDATE_TYPE: auto detection in progress");
                     return;
                 }
                 x_update_type_value = detectedType;
@@ -148,7 +146,7 @@
 
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
-                const selector =`:is(${POST_SELECTOR_2026_12}) ` + '[id$="-attachments"] ' + 'a[href^="https://t.co/"]:has(img, video)';
+                const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12;
                 return mutations.some(mutation => {
                     const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
                     if(target instanceof Element && target.closest(selector)){
@@ -251,15 +249,7 @@
         }
         targetNode = getPostViewLine();
         if(targetNode == null || targetNode == undefined) {
-            targetNode = null;
-            switch(x_update_type_value) {
-                case x_update_type.update_2026_12:
-                    // main の出現は ObserverActive で再確認する
-                    break;
-                default:
-                    setTimeout(ObserverStart, 50);
-                    break;
-            }
+            // 再試行は ObserverActive のタイマーに一本化する
             return;
         }
         const config = { childList: true, characterData: true, subtree: true };
@@ -274,18 +264,28 @@
         }
         observer = new MutationObserver(HandleObserverMutations);
         observer.observe(targetNode, config);
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12:
-                // main が投稿を含んだ状態で挿入・差し替えされた場合も処理する
-                MainLoopX();
-                break;
-        }
+        // 新旧とも、監視開始前に描画済みの投稿も処理する。
+        MainLoopX();
     }
 
     /**
      * タイムラインの更新監視が有効か確認し、必要に応じて再設定する
      */
     function ObserverActive() {
+        // 手動指定を優先し、初期描画で誤判定した場合のみ実際の投稿に合わせる。
+        if(Number(X_OPTION.STYLE_UPDATE_TYPE) === x_update_type.auto) {
+            const modern = document.querySelector(POST_SELECTOR_2026_12);
+            const legacy = document.querySelector('article[data-testid="tweet"]');
+            if(!!modern !== !!legacy) {
+                const next = modern ? x_update_type.update_2026_12 : x_update_type.default;
+                if(next !== x_update_type_value) {
+                    ResetObserver();
+                    document.querySelectorAll('[' + DATA_XFILTER_HIDDEN + '="true"]').forEach(restoreFilteredPost);
+                    postClass_Hierarchy = undefined;
+                    x_update_type_value = next;
+                }
+            }
+        }
         if(observer != null && observer != undefined) {
             const latestTargetNode = getPostViewLine();
             if(targetNode == null || !targetNode.isConnected || (latestTargetNode != null && latestTargetNode != targetNode)) {
@@ -460,15 +460,8 @@
                         c = {};
                     }
                     X_OPTION.POST_CLASS = getOptionPram(c, X_OPTION.POST_CLASS, TYPE_ARRAY);
-                    switch(x_update_type_value) {
-                        case x_update_type.update_2026_12:
-                            ObserverActive();
-                            break;
-                        default:
-                            MainLoopX();
-                            ObserverActive();
-                            break;
-                    }
+                    ObserverActive();
+                    if(!observer && x_update_type_value === x_update_type.default) MainLoopX();
                 });
                 FollowTabCheck();
             });
@@ -541,13 +534,18 @@
         }
         AddExtensionMuteMenu();
         for(let i=0;i<postList.length;i++){
-            let post_parent = postList[i].parentElement;
-            if(post_parent.dataset.xsfHiddenPostId != getPostId(postList[i])) {
-                post_parent.style.visibility = "visible";
+            const post = postList[i];
+            const container = getPostParent(post, postClass_Hierarchy[1]);
+            if(!container) continue;
+            if(container.getAttribute(DATA_XFILTER_HIDDEN) === "true" &&
+                container.dataset.xsfHiddenPostId !== String(getPostId(post))) {
+                restoreFilteredPost(container);
             }
-            if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(postList[i])){
-                PostBlock(postList[i]);
+            if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(post)){
+                PostBlock(post);
             } else {
+                // 同じIDでも、遅れて届いた本文で判定結果が変わることがある。
+                restoreFilteredPost(container);
                 if(activeUrl || X_OPTION.LINK_EMPHASIS_ALL){
                     AddLinkClickListener(postList[i]);
                     if(X_OPTION.POST_TAP_NEW_TAB){
@@ -608,7 +606,7 @@
         let viewDomain = "";
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
-                const cards = document.querySelectorAll(POST_SELECTOR_2026_12 + ' [id$="-attachments"] a[href^="https://t.co/"]:has(img, video)');
+                const cards = document.querySelectorAll(`:is(${POST_SELECTOR_2026_12})` + ' [id$="-attachments"] a[href^="https://t.co/"]:has(img, video)');
                 for(const card of cards){
                     const domain = getDisplayDomain(card);
                     if(domain){
@@ -1524,14 +1522,14 @@
                 }
             }
             /* テキスト無しポストミュート判定 */
-            if(X_OPTION.REPLY_NO_TEXT_HDN) {
+            if(X_OPTION.REPLY_NO_TEXT_HDN && canEvaluatePostText(post)) {
                 if(getPostText(post).trim() == ""){
                     block_type = 13;
                     return true;
                 }
             }
             /* 日本語比率ミュート判定 */
-            if(0 < X_OPTION.REPLY_JPN_RATIO_HDN) {
+            if(0 < X_OPTION.REPLY_JPN_RATIO_HDN && canEvaluatePostText(post)) {
                 if(getJapaneseRatio(getPostTextTag(post)) < X_OPTION.REPLY_JPN_RATIO_HDN){
                     block_type = 14;
                     return true;
@@ -1624,7 +1622,7 @@
                 return true;
             }
         }
-        if(X_OPTION.SEARCH_HIT_USERNAME_BLOCK){
+        if(X_OPTION.SEARCH_HIT_USERNAME_BLOCK && canEvaluatePostText(post)){
             if(isSearchPage()){
                 if(0 < getSearchWordList().length){
                     if(!(getSearchWordList(true).some(item => getPostText(post).toUpperCase().includes(item.toUpperCase())))){
@@ -1636,7 +1634,7 @@
                 }
             }
         }
-        if(X_OPTION.SEARCH_HIT_ACCOUNTNAME_BLOCK){
+        if(X_OPTION.SEARCH_HIT_ACCOUNTNAME_BLOCK && canEvaluatePostText(post)){
             if(isSearchPage()){
                 if(0 < getSearchWordList().length){
                     if(!(getSearchWordList(true).some(item => getPostText(post).toUpperCase().includes(item.toUpperCase())))){
@@ -1648,7 +1646,7 @@
                 }
             }
         }
-        if(X_OPTION.SEARCH_NO_HIT_BLOCK) {
+        if(X_OPTION.SEARCH_NO_HIT_BLOCK && canEvaluatePostText(post)) {
             if(isSearchPage()) {
                 if (isSearchWordEditing() == false && 0 < getSearchWordList().length) {
                     if(!isSearchWordMatch(getPostText(post), X_OPTION.SEARCH_ALL_WORD_REQUIRED, X_OPTION.SEARCH_QUOTED_WORD_REQUIRED, true)) {
@@ -1698,6 +1696,13 @@
                 postBlockViewNumber++;
             }
             // カウントから除外した場合でも非表示は実行
+            if(!filteredPostStyles.has(post_parent)) {
+                const property = x_update_type_value === x_update_type.update_2026_12 ? "display" : "height";
+                const style = post_parent.style;
+                filteredPostStyles.set(post_parent, ["visibility", property].map(name =>
+                    [name, style.getPropertyValue(name), style.getPropertyPriority(name)]
+                ));
+            }
             post_parent.style.visibility = "hidden";
             post_parent.dataset.xsfHiddenPostId = getPostId(post);
             switch(x_update_type_value) {
@@ -1851,26 +1856,27 @@
         return str;
     }
 
+    const filteredPostStyles = new WeakMap();
+
+    function restoreFilteredPost(container) {
+        const original = filteredPostStyles.get(container);
+        if(!original) return;
+        for(const [name, value, priority] of original) {
+            if(value) container.style.setProperty(name, value, priority);
+            else container.style.removeProperty(name);
+        }
+        filteredPostStyles.delete(container);
+        container.removeAttribute(DATA_XFILTER_HIDDEN);
+        delete container.dataset.xsfHiddenPostId;
+    }
+
     /**
      * ミュートされたポストを解除します
      */
     function PostBlockRelease() {
         let postList = getPostList();
         for(const post of postList){
-            let post_parent = getPostParent(post, postClass_Hierarchy[1]);
-            if(post_parent.getAttribute(DATA_XFILTER_HIDDEN) == "true"){
-                switch(x_update_type_value) {
-                    case x_update_type.update_2026_12:
-                        post_parent.style.visibility = "";
-                        post_parent.style.display = "";
-                        break;
-                    default:
-                        post_parent.style.visibility = "visible";
-                        post_parent.style.height = "";
-                        break;
-                }
-                post_parent.removeAttribute(DATA_XFILTER_HIDDEN);
-            }
+            restoreFilteredPost(getPostParent(post, postClass_Hierarchy[1]));
         }
         postBlockCounterReset();
         if(X_OPTION.BLOCK_COUNT_VIEW){
@@ -2598,7 +2604,8 @@
 
     /* ポストの本文を絵文字含めて取得 */
     function getPostText(post) {
-        let t = getPostTextTag(post);
+        const t = getPostTextTag(post);
+        if(!t) return "";
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
                 let res = "";
@@ -2652,7 +2659,24 @@
     function getPostLabelElement(post, name){
         const labelIds = (post.getAttribute("aria-labelledby") || "").split(/\s+/);
         const id = labelIds.find(id => id.endsWith("-" + name));
-        return id ? post.querySelector("#" + CSS.escape(id)) : null;
+        const labelled = id && post.querySelector("#" + CSS.escape(id));
+        if(labelled) return labelled;
+        if(name !== "author" && name !== "attachments") return null;
+        const selector = name === "author" ? ".x-middot-group" : '[id$="-attachments"]';
+        return Array.from(post.querySelectorAll(selector)).find(el =>
+            el.closest(QUOTE_FRAME) === post.closest(QUOTE_FRAME)
+        ) || null;
+    }
+
+    const QUOTE_FRAME = '[data-slot="embedded-tweet-frame"]';
+
+    // 未描画の本文を空文字と判定しない。添付のみの投稿は従来の判定を行う。
+    function canEvaluatePostText(post) {
+        if(x_update_type_value !== x_update_type.update_2026_12) return true;
+        const text = getPostTextTag(post);
+        if(text) return !!text.textContent.trim() || !!text.querySelector("img[alt]");
+        const media = getPostLabelElement(post, "attachments");
+        return !!media?.querySelector("img, video, " + QUOTE_FRAME);
     }
 
     function getPostTextTag(post){
@@ -2669,8 +2693,8 @@
                 );
 
                 for (const candidate of candidates) {
-                    // 引用RP（埋め込みツイート）はスキップする
-                    if (candidate.closest('[data-slot="embedded-tweet-frame"]')) {
+                    // 本文を探している投稿と同じ引用枠に限定する。
+                    if (candidate.closest(QUOTE_FRAME) !== post.closest(QUOTE_FRAME)) {
                         continue;
                     }
                     return candidate;
@@ -3263,7 +3287,8 @@
         if (!postElement) return null;
         switch(x_update_type_value) {
             case x_update_type.update_2026_12:
-                return getPostLabelElement(postElement, "attachments")?.querySelector('[role="link"][data-href*="/status/"]') || null;
+                return postElement.querySelector(QUOTE_FRAME) ||
+                    getPostLabelElement(postElement, "attachments")?.querySelector('[role="link"][data-href*="/status/"]:has(article)') || null;
             default:
                 const linkElements = postElement.querySelectorAll('[role="link"]');
                 for (const linkEl of linkElements) {
@@ -3299,7 +3324,8 @@
                     if(!(target instanceof Element)){ return; }
                     trigger = target.closest('button[aria-haspopup="menu"]');
                     sourcePost = trigger?.closest(POST_SELECTOR_2026_12);
-                    if(!sourcePost || trigger.closest('[data-engagement-action], [role="group"], [role="link"]')){
+                    const control = trigger?.closest('[data-engagement-action], [role="group"], [role="link"]');
+                    if(!sourcePost || (control && control !== sourcePost)){
                         return;
                     }
                     break;
@@ -3594,7 +3620,8 @@
                 return;
             }
 
-            if(target.closest('a, button, input, textarea, select, label, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"]')){
+            const interactive = target.closest('a, button, input, textarea, select, label, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"]');
+            if(interactive && interactive !== post){
                 return;
             }
 
