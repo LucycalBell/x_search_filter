@@ -80,7 +80,8 @@
         default: 1,
         update_2026_12: 2
     };
-    const POST_SELECTOR_2026_12 = '[role="article"][data-href*="/status/"]';
+    const POST_SELECTOR_2026_12 = ['[role="article"][data-href*="/status/"]', 'li[data-index] [role="link"][data-href*="/status/"]' + 
+                                    ':not([data-slot="embedded-tweet-frame"])' + ':has(> article)'].join(", ");
     const TREND_SELECTOR_2026_12 = '[role="link"][data-href*="/search?"]';
 
     let x_update_type_value = x_update_type.auto;
@@ -147,7 +148,7 @@
 
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
-                const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12;
+                const selector =`:is(${POST_SELECTOR_2026_12}) ` + '[id$="-attachments"] ' + 'a[href^="https://t.co/"]:has(img, video)';
                 return mutations.some(mutation => {
                     const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
                     if(target instanceof Element && target.closest(selector)){
@@ -262,6 +263,15 @@
             return;
         }
         const config = { childList: true, characterData: true, subtree: true };
+        if (x_update_type_value === x_update_type.update_2026_12) {
+            config.attributes = true;
+            config.attributeFilter = [
+                "data-href",
+                "aria-labelledby",
+                "role",
+                "lang"
+            ];
+        }
         observer = new MutationObserver(HandleObserverMutations);
         observer.observe(targetNode, config);
         switch(x_update_type_value) {
@@ -1908,7 +1918,12 @@
     function TagCount(post){
         switch(x_update_type_value) {
             case x_update_type.update_2026_12:
-                return post.querySelectorAll('a[href^="/hashtag/"], a[href^="https://x.com/hashtag/"]').length;
+                const tags = post.querySelectorAll(
+                    'a[href^="/hashtag/"], a[href^="https://x.com/hashtag/"]'
+                );
+                return Array.from(tags).filter(tag =>
+                    !tag.closest('[data-slot="embedded-tweet-frame"]')
+                ).length;
             default:
                 let cnt = 0;
                 let a = post.getElementsByTagName("a");
@@ -2623,7 +2638,12 @@
         }
     }
 
-    // 自動生成されるIDの接頭辞には依存せず、投稿自身が参照する要素だけを取得する
+    /**
+     * 自動生成されるIDの接頭辞には依存せず、投稿自身が参照する要素だけを取得する
+     * @param {*} post 投稿要素（DOM）
+     * @param {*} name ラベルの名前（id末尾の文字列）
+     * @returns ラベル要素（存在しない場合はnull）
+     */
     function getPostLabelElement(post, name){
         const labelIds = (post.getAttribute("aria-labelledby") || "").split(/\s+/);
         const id = labelIds.find(id => id.endsWith("-" + name));
@@ -2633,13 +2653,24 @@
     function getPostTextTag(post){
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
-                // 通常ポスト（role="article"）は aria-labelledby で本文要素（id末尾が"-text"）を参照している
-                // 本文が見つからない場合に引用ポストの本文を拾わないよう、他の要素は探さない
-                if(post.getAttribute("role") === "article"){
-                    return getPostLabelElement(post, "text") || document.createElement("span");
+                const text = getPostLabelElement(post, "text");
+
+                if (text) {
+                    return text;
                 }
-                // 引用ポストは本文IDを持たないため、言語属性付きの本文コンテナから取得する
-                return post.querySelector('[dir="auto"][lang]') || document.createElement("span");
+
+                const candidates = post.querySelectorAll(
+                    'div[dir="auto"][lang]'
+                );
+
+                for (const candidate of candidates) {
+                    // 引用RP（埋め込みツイート）はスキップする
+                    if (candidate.closest('[data-slot="embedded-tweet-frame"]')) {
+                        continue;
+                    }
+                    return candidate;
+                }
+                return null;
             }
             default:
                 let r = post.getElementsByTagName("div");
