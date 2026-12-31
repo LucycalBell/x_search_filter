@@ -15,7 +15,7 @@
    "https://twitter.com/*",
    "https://x.com/*"
    ],
-      "js": ["./run.js"]
+      "js": ["./search-options.js", "./run.js"]
     }
   ], 
   "permissions": [

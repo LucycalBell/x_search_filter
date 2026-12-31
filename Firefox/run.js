@@ -74,18 +74,100 @@
     let checked_IdList = [];
     let checked_UserNameList = [];
     let block_postIdList = [];
-    
+
+    const x_update_type = {
+        auto: 0,
+        default: 1,
+        update_2026_12: 2
+    };
+    const POST_SELECTOR_2026_12 = ['[role="article"][data-href*="/status/"]', 'li[data-index] [role="link"][data-href*="/status/"]' + 
+                                    ':not([data-slot="embedded-tweet-frame"])' + ':has(> article)'].join(", ");
+    const TREND_SELECTOR_2026_12 = '[role="link"][data-href*="/search?"]';
+
+    let x_update_type_value = x_update_type.auto;
+
     function TwitterSearchBlockMain(){
         OptionLoad_run();
     }
 
+    /**
+     * オプション設定（STYLE_UPDATE_TYPE）に従って動作バージョンを決定し、決定後に処理を実行する
+     * 自動判定の場合は画面の描画が進み判定できるようになるまで待機する
+     * @param {*} cb 動作バージョン決定後に実行する処理
+     */
+    function UpdateTypeSet(cb) {
+        let styleUpdateType = Number(X_OPTION.STYLE_UPDATE_TYPE);
+        switch(styleUpdateType) {
+            case x_update_type.default:
+            case x_update_type.update_2026_12:
+                x_update_type_value = styleUpdateType;
+                break;
+            default: {
+                const detectedType = DetectUpdateType();
+                if(detectedType == null) {
+                    setTimeout(function() { UpdateTypeSet(cb); }, 100);
+                    return;
+                }
+                x_update_type_value = detectedType;
+                break;
+            }
+        }
+        cb();
+    }
+
+    /**
+     * 表示中の画面が旧デザインか2026年12月更新のデザインかを判定する
+     * 文言やクラス名ではなく、アプリの外枠と投稿要素の構造で判定する
+     * @returns 判定結果（x_update_type）、描画前で判定できない場合null
+     */
+    function DetectUpdateType() {
+        // 新デザイン： body直下のアプリ外枠にdata-app-frameがある
+        if(document.querySelector('[data-app-frame], ' + POST_SELECTOR_2026_12) != null) {
+            return x_update_type.update_2026_12;
+        }
+        // 旧デザイン：は初期HTMLの時点から#react-rootを持つ
+        if(document.querySelector('#react-root, article[data-testid="tweet"]') != null) {
+            return x_update_type.default;
+        }
+        return null;
+    }
+
     let targetNode;
     let observer;
+    /**
+     * フィルター処理の再実行が必要か判定する
+     * @param {*} mutations 
+     * @returns 必要（対象要素に更新がある場合）な場合true
+     */
     function hasRelevantTweetMutation(mutations) {
         if (!Array.isArray(mutations) || mutations.length === 0) {
             return false;
         }
 
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12;
+                return mutations.some(mutation => {
+                    const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
+                    if(target instanceof Element && target.closest(selector)){
+                        return true;
+                    }
+                    return mutation.type === "childList" && Array.from(mutation.addedNodes).some(node =>
+                        node instanceof Element && (node.matches(selector) || node.querySelector(selector))
+                    );
+                });
+            }
+            default:
+                return hasRelevantTweetMutationDefault(mutations);
+        }
+    }
+
+    /**
+     * フィルター処理の再実行が必要か判定する（旧レイアウトのみで使用）
+     * @param {*} mutations 
+     * @returns 必要（対象要素に更新がある場合）な場合true
+     */
+    function hasRelevantTweetMutationDefault(mutations) {
         const tweetSelector = 'article[data-testid="tweet"]';
         const cardMediaSelector = 'div[data-testid="card.wrapper"]';
         const trendSelector = 'div[data-testid="trend"]';
@@ -157,6 +239,9 @@
         targetNode = null;
     }
 
+    /**
+     * タイムラインの更新監視を開始する
+     */
     function ObserverStart() {
         if(observer) {
             observer.disconnect();
@@ -164,16 +249,43 @@
         }
         targetNode = getPostViewLine();
         if(targetNode == null || targetNode == undefined) {
-            targetNode = null;
-            setTimeout(ObserverStart, 50);
+            // 再試行は ObserverActive のタイマーに一本化する
             return;
         }
         const config = { childList: true, characterData: true, subtree: true };
+        if (x_update_type_value === x_update_type.update_2026_12) {
+            config.attributes = true;
+            config.attributeFilter = [
+                "data-href",
+                "aria-labelledby",
+                "role",
+                "lang"
+            ];
+        }
         observer = new MutationObserver(HandleObserverMutations);
         observer.observe(targetNode, config);
+        // 新旧とも、監視開始前に描画済みの投稿も処理する。
+        MainLoopX();
     }
 
-    function ObserverActiveCheck() {
+    /**
+     * タイムラインの更新監視が有効か確認し、必要に応じて再設定する
+     */
+    function ObserverActive() {
+        // 手動指定を優先し、初期描画で誤判定した場合のみ実際の投稿に合わせる。
+        if(Number(X_OPTION.STYLE_UPDATE_TYPE) === x_update_type.auto) {
+            const modern = document.querySelector(POST_SELECTOR_2026_12);
+            const legacy = document.querySelector('article[data-testid="tweet"]');
+            if(!!modern !== !!legacy) {
+                const next = modern ? x_update_type.update_2026_12 : x_update_type.default;
+                if(next !== x_update_type_value) {
+                    ResetObserver();
+                    document.querySelectorAll('[' + DATA_XFILTER_HIDDEN + '="true"]').forEach(restoreFilteredPost);
+                    postClass_Hierarchy = undefined;
+                    x_update_type_value = next;
+                }
+            }
+        }
         if(observer != null && observer != undefined) {
             const latestTargetNode = getPostViewLine();
             if(targetNode == null || !targetNode.isConnected || (latestTargetNode != null && latestTargetNode != targetNode)) {
@@ -183,7 +295,7 @@
         if(observer == null || observer == undefined) {
             ObserverStart();
         }
-        setTimeout(ObserverActiveCheck, 500);
+        setTimeout(ObserverActive, 500);
     }
 
     function SafeListLoad(cb){
@@ -252,6 +364,7 @@
             }
             if(r == void 0){r = {};}
             X_OPTION = {};
+            X_OPTION.STYLE_UPDATE_TYPE = getOptionPram(r.STYLE_UPDATE_TYPE, x_update_type.auto, TYPE_INTEGER);
             X_OPTION.BLOCK_WORDS = getOptionPram(r.BLOCK_WORDS, [], TYPE_ARRAY);
             X_OPTION.MUTE_ACCOUNT_NAME = getOptionPram(r.MUTE_ACCOUNT_NAME, [], TYPE_ARRAY);
             X_OPTION.MUTE_USER_NAME = getOptionPram(r.MUTE_USER_NAME, [], TYPE_ARRAY);
@@ -333,23 +446,25 @@
                 }
             }
 
-            browser.storage.local.get(["XFILTER_ON_CLASS"]).then((result) => {
-                let c;
-                try{
-                    if(result.XFILTER_ON_CLASS != void 0){
-                        c = JSON.parse(result.XFILTER_ON_CLASS);
-                    } else {
+            UpdateTypeSet(function(){
+                browser.storage.local.get(["XFILTER_ON_CLASS"]).then((result) => {
+                    let c;
+                    try{
+                        if(result.XFILTER_ON_CLASS != void 0){
+                            c = JSON.parse(result.XFILTER_ON_CLASS);
+                        } else {
+                            c = {};
+                        }
+                    } catch(e){
+                        console.warn(e);
                         c = {};
                     }
-                } catch(e){
-                    console.warn(e);
-                    c = {};
-                }
-                X_OPTION.POST_CLASS = getOptionPram(c, X_OPTION.POST_CLASS, TYPE_ARRAY);
-                MainLoopX();
-                ObserverActiveCheck();
+                    X_OPTION.POST_CLASS = getOptionPram(c, X_OPTION.POST_CLASS, TYPE_ARRAY);
+                    ObserverActive();
+                    if(!observer && x_update_type_value === x_update_type.default) MainLoopX();
+                });
+                FollowTabCheck();
             });
-            FollowTabCheck();
         });
     }
 
@@ -419,9 +534,18 @@
         }
         AddExtensionMuteMenu();
         for(let i=0;i<postList.length;i++){
-            if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(postList[i])){
-                PostBlock(postList[i]);
+            const post = postList[i];
+            const container = getPostParent(post, postClass_Hierarchy[1]);
+            if(!container) continue;
+            if(container.getAttribute(DATA_XFILTER_HIDDEN) === "true" &&
+                container.dataset.xsfHiddenPostId !== String(getPostId(post))) {
+                restoreFilteredPost(container);
+            }
+            if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(post)){
+                PostBlock(post);
             } else {
+                // 同じIDでも、遅れて届いた本文で判定結果が変わることがある。
+                restoreFilteredPost(container);
                 if(activeUrl || X_OPTION.LINK_EMPHASIS_ALL){
                     AddLinkClickListener(postList[i]);
                     if(X_OPTION.POST_TAP_NEW_TAB){
@@ -435,28 +559,44 @@
         }
     }
 
+    /**
+     * 取得出来たポストを配列として返します
+     * @returns ポストの配列
+     */
     function getPostList() {
         let postList = [];
-        if(postClass_Hierarchy == null || postClass_Hierarchy == void 0){
-            postClass_Hierarchy = getPostClass();
-        }
-        if(postClass_Hierarchy == void 0){
-            return postList;
-        }
-        if(postClass_Hierarchy[0] == TWEET_DATA){
-            postList = [];
-            let allDiv = document.getElementsByTagName("article");
-            for(let i=0;i<allDiv.length;i++){
-                if(allDiv[i].dataset.testid == TWEET_DATA){
-                    postList.push(allDiv[i]);
-                }
+        switch(x_update_type_value){
+            case x_update_type.update_2026_12: {
+                postList = Array.from(document.querySelectorAll(POST_SELECTOR_2026_12));
+                postClass_Hierarchy = [POST_SELECTOR_2026_12, 0, "div"];
+                break;
             }
-        } else {
-            postList = document.getElementsByClassName(postClass_Hierarchy[0]);
+            default:
+                if(postClass_Hierarchy == null || postClass_Hierarchy == void 0){
+                    postClass_Hierarchy = getPostClass();
+                }
+                if(postClass_Hierarchy == void 0){
+                    return postList;
+                }
+                if(postClass_Hierarchy[0] == TWEET_DATA){
+                    postList = [];
+                    let allDiv = document.getElementsByTagName("article");
+                    for(let i=0;i<allDiv.length;i++){
+                        if(allDiv[i].dataset.testid == TWEET_DATA){
+                            postList.push(allDiv[i]);
+                        }
+                    }
+                } else {
+                    postList = document.getElementsByClassName(postClass_Hierarchy[0]);
+                }
+                break;
         }
         return postList;
     }
 
+    /**
+     * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告も表示します
+     */
     function CardLinkEmphasis(){
         let a;
         let cardList = [];
@@ -464,29 +604,50 @@
         let labeltxt = "";
         let linkDomain = "";
         let viewDomain = "";
-        b = document.getElementsByTagName("div");
-
-        a = document.getElementsByTagName("div");
-        for(let i=0;i<a.length;i++){
-            if(a[i].dataset.testid != void 0 && a[i].dataset.testid == LINK_IMG_STR){
-                linkDomain = "";
-                viewDomain = "";
-                if(0 < a[i].getElementsByTagName("a").length && a[i].getElementsByTagName("a")[0].ariaLabel != null){
-                    linkDomain = a[i].getElementsByTagName("a")[0].href;
-                    viewDomain = getDomainFromText(a[i].getElementsByTagName("a")[0].ariaLabel) || "";
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const cards = document.querySelectorAll(`:is(${POST_SELECTOR_2026_12})` + ' [id$="-attachments"] a[href^="https://t.co/"]:has(img, video)');
+                for(const card of cards){
+                    const domain = getDisplayDomain(card);
+                    if(domain){
+                        cardList.push([card, domain, card.href]);
+                    }
                 }
-                cardList.push([a[i], viewDomain, linkDomain]);
+                break;
             }
+            default:
+                b = document.getElementsByTagName("div");
+
+                a = document.getElementsByTagName("div");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].dataset.testid != void 0 && a[i].dataset.testid == LINK_IMG_STR){
+                        linkDomain = "";
+                        viewDomain = "";
+                        if(0 < a[i].getElementsByTagName("a").length && a[i].getElementsByTagName("a")[0].ariaLabel != null){
+                            linkDomain = a[i].getElementsByTagName("a")[0].href;
+                            viewDomain = getDomainFromText(a[i].getElementsByTagName("a")[0].ariaLabel) || "";
+                        }
+                        cardList.push([a[i], viewDomain, linkDomain]);
+                    }
+                }
+                break;
         }
 
         for(let i=0;i<cardList.length;i++){
-            labeltxt = "";
-            b = cardList[i][0].getElementsByTagName("a");
-            for(let q=0;q<b.length;q++){
-                if(b[q] != void 0 && b[q].ariaLabel != null && b[q].ariaLabel.includes(".")){
-                    labeltxt = getDomainFromText(b[q].ariaLabel) || "";
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    labeltxt = cardList[i][1];
                     break;
-                }
+                default:
+                    labeltxt = "";
+                    b = cardList[i][0].getElementsByTagName("a");
+                    for(let q=0;q<b.length;q++){
+                        if(b[q] != void 0 && b[q].ariaLabel != null && b[q].ariaLabel.includes(".")){
+                            labeltxt = getDomainFromText(b[q].ariaLabel) || "";
+                            break;
+                        }
+                    }
+                    break;
             }
             if(cardList[i][0].getElementsByClassName("XGarIO3t").length == 0) {
                 const videoCheck = isVideoCard(cardList[i][0]);
@@ -502,21 +663,24 @@
                         iconSpan.style.fontSize = "2rem";
                         iconSpan.style.width = "3rem";
                         iconSpan.style.textAlign = "center";
+                        iconSpan.style.flexShrink = "0";
+                        iconSpan.style.lineHeight = "1";
+                        iconSpan.style.display = "block";
 
                         const textSpan = document.createElement("span");
                         textSpan.className = CLASS_LINK_TEXT;
                         textSpan.textContent = labeltxt;
-                        textSpan.style.position = "absolute";
-                        textSpan.style.top = "50%";
-                        textSpan.style.transform = "translateY(-50%)";
-                        textSpan.style.left = "3rem";
-                        textSpan.style.padding = "0 0.2rem 0.2rem 0.2rem";
+                        textSpan.style.flex = "1";
+                        textSpan.style.minWidth = "0";
+                        textSpan.style.padding = "0 0.2rem";
                         textSpan.style.fontSize = "0.85rem";
                         textSpan.style.fontWeight = "bold";
+                        textSpan.style.lineHeight = "1.3";
                         textSpan.style.display = "-webkit-box";
                         textSpan.style.setProperty("-webkit-box-orient", "vertical");
                         textSpan.style.setProperty("-webkit-line-clamp", "2");
                         textSpan.style.overflow = "hidden";
+                        textSpan.style.overflowWrap = "anywhere";
                         textSpan.style.color = "#000";
 
                         createNode.className = "XGarIO3t";
@@ -529,6 +693,9 @@
                         createNode.style.textAlign = "left";
                         createNode.style.display = "flex";
                         createNode.style.pointerEvents = "none";
+                        createNode.style.alignItems = "center";
+                        createNode.style.boxSizing = "border-box";
+                        createNode.style.lineHeight = "normal";
 
                         createNode.appendChild(iconSpan);
                         createNode.appendChild(textSpan);
@@ -537,7 +704,6 @@
                     if(X_OPTION.LINK_CARD_URL_VIEW){
                         UrlDomainCheck(cardList[i]);
                     }
-                    break;
                 }
             }
         }
@@ -563,14 +729,33 @@
         return null;
     }
 
+    /**
+     * リンクカードのURL要素（aタグ）を取得します
+     * @param {*} card リンクカードの情報
+     * @returns 
+     */
     function getCardLink(card) {
-        let aList = card.parentElement.parentElement.getElementsByTagName("a");
-        for(const item of aList){
-            if((item.ariaLabel == void 0 || item.ariaLabel.trim() == "" || !item.ariaLabel.includes(".")) && item.href.startsWith("http")){
-                return item;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // カード画像と表示ドメインは同じ短縮URLを持つ別々のリンク
+                const attachments = card.closest('[id$="-attachments"]');
+                if(!attachments){ return null; }
+                for(const link of attachments.querySelectorAll('a[href]')){
+                    if(link.href === card.href && !link.querySelector("img, video")){
+                        return link;
+                    }
+                }
+                return null;
             }
+            default:
+                let aList = card.parentElement.parentElement.getElementsByTagName("a");
+                for(const item of aList){
+                    if((item.ariaLabel == void 0 || item.ariaLabel.trim() == "" || !item.ariaLabel.includes(".")) && item.href.startsWith("http")){
+                        return item;
+                    }
+                }
+                return null;
         }
-        return null;
     }
 
     function getNodeText(node) {
@@ -586,13 +771,18 @@
         return text;
     }
 
+    /**
+     * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告を表示（オプションがONの場合）
+     * URLは非同期で取得（表示URLではなくアクセス先のURLを表示）
+     * @param {*} cardData リンクカードのデータ
+     */
     function UrlDomainCheck(cardData) {
         if(cardData[0].dataset.urlWkxChecked === "true"){
             return;
         }
         cardData[0].dataset.urlWkxChecked = "true";
 
-        browser.runtime.sendMessage({
+        chrome.runtime.sendMessage({
             type:"getUrl_tco",
             url: cardData[2]
         },
@@ -608,6 +798,14 @@
             let link_icon = cardData[0].getElementsByClassName(CLASS_LINK_ICON);
             let link_text = cardData[0].getElementsByClassName(CLASS_LINK_TEXT);
             let linka_a = getCardLink(cardData[0]);
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    // 取得待ちの間にカードが再描画された場合は何もしない
+                    if(!linka_a?.isConnected){
+                        return;
+                    }
+                    break;
+            }
             cardLink_id_count++;
             
             let urlSpan = document.createElement('span');
@@ -685,7 +883,7 @@
             }
         }, 1000);
         
-        browser.runtime.sendMessage({
+        chrome.runtime.sendMessage({
             type:"getUrl_tco",
             url: href
         },
@@ -704,7 +902,7 @@
                 return;
             }
 
-            if(!response || browser.runtime.lastError || (response.statusCode !== 0 && response.statusCode !== 10)){
+            if(!response || chrome.runtime.lastError || (response.statusCode !== 0 && response.statusCode !== 10)){
                 showErrorDialog(href, function(shouldProceed){
                     if(shouldProceed){
                         window.open(href, '_blank');
@@ -1154,7 +1352,28 @@
         return null;
     }
     
+    /**
+     * カードに表示されているドメイン文字列を取得します
+     * @param {*} linkElement リンク要素
+     * @returns {string|null} カードに表示されているドメイン文字列、取得できない場合はnull
+     */
     function getDisplayDomain(linkElement){
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const label = linkElement.querySelector("img, video") ? getCardLink(linkElement) : linkElement;
+                return getDomainFromText(label?.textContent);
+            }
+            default:
+                return getDisplayDomainDefault(linkElement);
+        }
+    }
+
+    /**
+     * カードに表示されているドメイン文字列を取得します（旧バージョンでのみ使用）
+     * @param {*} linkElement リンク要素
+     * @returns {string|null} カードに表示されているドメイン文字列、取得できない場合はnull
+     */
+    function getDisplayDomainDefault(linkElement){
         let text = "";
         if(linkElement.ariaLabel){
             text = linkElement.ariaLabel.split(" ")[0].trim();
@@ -1309,14 +1528,14 @@
                 }
             }
             /* テキスト無しポストミュート判定 */
-            if(X_OPTION.REPLY_NO_TEXT_HDN) {
+            if(X_OPTION.REPLY_NO_TEXT_HDN && canEvaluatePostText(post)) {
                 if(getPostText(post).trim() == ""){
                     block_type = 13;
                     return true;
                 }
             }
             /* 日本語比率ミュート判定 */
-            if(0 < X_OPTION.REPLY_JPN_RATIO_HDN) {
+            if(0 < X_OPTION.REPLY_JPN_RATIO_HDN && canEvaluatePostText(post)) {
                 if(getJapaneseRatio(getPostTextTag(post)) < X_OPTION.REPLY_JPN_RATIO_HDN){
                     block_type = 14;
                     return true;
@@ -1409,7 +1628,7 @@
                 return true;
             }
         }
-        if(X_OPTION.SEARCH_HIT_USERNAME_BLOCK){
+        if(X_OPTION.SEARCH_HIT_USERNAME_BLOCK && canEvaluatePostText(post)){
             if(isSearchPage()){
                 if(0 < getSearchWordList().length){
                     if(!(getSearchWordList(true).some(item => getPostText(post).toUpperCase().includes(item.toUpperCase())))){
@@ -1421,7 +1640,7 @@
                 }
             }
         }
-        if(X_OPTION.SEARCH_HIT_ACCOUNTNAME_BLOCK){
+        if(X_OPTION.SEARCH_HIT_ACCOUNTNAME_BLOCK && canEvaluatePostText(post)){
             if(isSearchPage()){
                 if(0 < getSearchWordList().length){
                     if(!(getSearchWordList(true).some(item => getPostText(post).toUpperCase().includes(item.toUpperCase())))){
@@ -1433,7 +1652,7 @@
                 }
             }
         }
-        if(X_OPTION.SEARCH_NO_HIT_BLOCK) {
+        if(X_OPTION.SEARCH_NO_HIT_BLOCK && canEvaluatePostText(post)) {
             if(isSearchPage()) {
                 if (isSearchWordEditing() == false && 0 < getSearchWordList().length) {
                     if(!isSearchWordMatch(getPostText(post), X_OPTION.SEARCH_ALL_WORD_REQUIRED, X_OPTION.SEARCH_QUOTED_WORD_REQUIRED, true)) {
@@ -1466,6 +1685,10 @@
         return false;
     }
     
+    /**
+     * 引数として渡されたポストをミュートします
+     * @param {*} post ポストデータ
+     */
     function PostBlock(post){
         if(postHiddenStop){
             return;
@@ -1478,9 +1701,25 @@
                 block_postIdList.push(getPostId(post));
                 postBlockViewNumber++;
             }
-            // カウントから除外した場合でも非表示は実行（
+            // カウントから除外した場合でも非表示は実行
+            if(!filteredPostStyles.has(post_parent)) {
+                const property = x_update_type_value === x_update_type.update_2026_12 ? "display" : "height";
+                const style = post_parent.style;
+                filteredPostStyles.set(post_parent, ["visibility", property].map(name =>
+                    [name, style.getPropertyValue(name), style.getPropertyPriority(name)]
+                ));
+            }
             post_parent.style.visibility = "hidden";
-            post_parent.style.height = "0px";
+            post_parent.dataset.xsfHiddenPostId = getPostId(post);
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    // 投稿自体に上下の余白があるため、高さだけでは空白が残る
+                    post_parent.style.display = "none";
+                    break;
+                default:
+                    post_parent.style.height = "0px";
+                    break;
+            }
             post_parent.setAttribute(DATA_XFILTER_HIDDEN, "true");
             if(X_OPTION.BLOCK_COUNT_VIEW){
                 BlockCount();
@@ -1623,15 +1862,27 @@
         return str;
     }
 
+    const filteredPostStyles = new WeakMap();
+
+    function restoreFilteredPost(container) {
+        const original = filteredPostStyles.get(container);
+        if(!original) return;
+        for(const [name, value, priority] of original) {
+            if(value) container.style.setProperty(name, value, priority);
+            else container.style.removeProperty(name);
+        }
+        filteredPostStyles.delete(container);
+        container.removeAttribute(DATA_XFILTER_HIDDEN);
+        delete container.dataset.xsfHiddenPostId;
+    }
+
+    /**
+     * ミュートされたポストを解除します
+     */
     function PostBlockRelease() {
         let postList = getPostList();
         for(const post of postList){
-            let post_parent = getPostParent(post, postClass_Hierarchy[1]);
-            if(post_parent.getAttribute(DATA_XFILTER_HIDDEN) == "true"){
-                post_parent.style.visibility = "visible";
-                post_parent.style.height = "";
-                post_parent.removeAttribute(DATA_XFILTER_HIDDEN);
-            }
+            restoreFilteredPost(getPostParent(post, postClass_Hierarchy[1]));
         }
         postBlockCounterReset();
         if(X_OPTION.BLOCK_COUNT_VIEW){
@@ -1676,15 +1927,30 @@
         }
     }
     
+    /**
+     * ポストに含まれるハッシュタグの数を返します
+     * @param {*} post ポストデータ
+     * @returns タグの数
+     */
     function TagCount(post){
-        let cnt = 0;
-        let a = post.getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(a[i].href.includes("?src=hashtag_click")){
-                cnt++;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                const tags = post.querySelectorAll(
+                    'a[href^="/hashtag/"], a[href^="https://x.com/hashtag/"]'
+                );
+                return Array.from(tags).filter(tag =>
+                    !tag.closest('[data-slot="embedded-tweet-frame"]')
+                ).length;
+            default:
+                let cnt = 0;
+                let a = post.getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].href.includes("?src=hashtag_click")){
+                        cnt++;
+                    }
+                }
+                return cnt;
         }
-        return cnt;
     }
 
     function HashtagStartLine(post){
@@ -1712,12 +1978,26 @@
         return cnt;
     }
     
+    /**
+     * デフォルトアイコンのアカウントかどうかを判定します
+     * @param {*} post ポストデータ
+     * @returns デフォルトアイコンアカウントのポストの場合true
+     */
     function DefaultIcon(post){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("img");
-        for(let i=0;i<a.length;i++){
-            if(a[i].src.endsWith(X_OPTION.DEFAULT_ICON_NAME)){
-                return true;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const user = getPostUserName(post, true);
+                const avatar = user && post.querySelector('a[href="/' + user + '" i] img');
+                return !!avatar?.src && avatar.src.split(/[?#]/)[0].endsWith(X_OPTION.DEFAULT_ICON_NAME);
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("img");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].src.endsWith(X_OPTION.DEFAULT_ICON_NAME)){
+                        return true;
+                    }
+                }
+                break;
         }
     }
     
@@ -1731,29 +2011,50 @@
 
     function getTrend(){
         let trend = new Array();
-        let doc = document.getElementsByTagName("div");
-        for(let i=0;i<doc.length;i++){
-            if(doc[i].dataset.testid == "trend"){
-                try{
-                    if(doc[i].children[0].children[1].innerText.trim() != ""){
-                        trend.push(doc[i].children[0].children[1].innerText.replace("#", "").toUpperCase());
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                for(const item of document.querySelectorAll(TREND_SELECTOR_2026_12)){
+                    try{
+                        const word = (new URL(item.dataset.href, location.origin).searchParams.get("q") || "").trim().replace(/^"(.*)"$/, "$1").trim();
+                        if(word != ""){
+                            trend.push(word.replace("#", "").toUpperCase());
+                        }
+                    } catch(e){
+                        ;
                     }
-                } catch(e){
-                    ;
                 }
-            }
+                break;
+            default:
+                let doc = document.getElementsByTagName("div");
+                for(let i=0;i<doc.length;i++){
+                    if(doc[i].dataset.testid == "trend"){
+                        try{
+                            if(doc[i].children[0].children[1].innerText.trim() != ""){
+                                trend.push(doc[i].children[0].children[1].innerText.replace("#", "").toUpperCase());
+                            }
+                        } catch(e){
+                            ;
+                        }
+                    }
+                }
+                break;
         }
         return trend;
     }
 
     function isTrendPageLoadingEnd(){
-        let doc = document.getElementsByTagName("div");
-        for(let i=0;i<doc.length;i++){
-            if(doc[i].dataset.testid == "trend"){
-                return true;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return document.querySelector(TREND_SELECTOR_2026_12) != null;
+            default:
+                let doc = document.getElementsByTagName("div");
+                for(let i=0;i<doc.length;i++){
+                    if(doc[i].dataset.testid == "trend"){
+                        return true;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     function isTrendPage(){
@@ -1790,7 +2091,26 @@
         return emojiRegex.test(cleaned);
     }
 
+    /**
+     * リンクカードが動画要素かどうかを確認します
+     * @param {*} card リンクカード
+     * @returns ビデオカードであればtrue
+     */
     function isVideoCard(card) {
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return card ? card.querySelector("video") != null : null;
+            default:
+                return isVideoCardDefault(card);
+        }
+    }
+
+    /**
+     * リンクカードが動画要素かどうかを確認します（旧バージョンのみ使用）
+     * @param {*} card リンクカード
+     * @returns ビデオカードであればtrue
+     */
+    function isVideoCardDefault(card) {
         try {
             if (card == null) { return null; }
             if (card.dataset == null) { return null; }
@@ -2228,7 +2548,7 @@
             "width:min(98%, 1200px);height:90%;";
 
         let frame = document.createElement("iframe");
-        frame.src = browser.runtime.getURL("option.html");
+        frame.src = chrome.runtime.getURL("option.html");
         frame.style.cssText = "position:absolute;top:0;left:0;width:100%;height:100%;border:none;" +
             "border-radius:12px;background:#fff;box-shadow:0 8px 32px rgba(0,0,0,0.3);";
 
@@ -2290,41 +2610,113 @@
 
     /* ポストの本文を絵文字含めて取得 */
     function getPostText(post) {
-        let t = getPostTextTag(post);
-        if(t != null){
-            let res = "";
-            (function walk(node){
-                if(!node){ return; }
-                if(node.nodeType === Node.TEXT_NODE){
-                    res += node.textContent;
-                    return;
-                }
-                if(node.nodeType === Node.ELEMENT_NODE){
-                    if(node.tagName === "BR"){
+        const t = getPostTextTag(post);
+        if(!t) return "";
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                let res = "";
+                const walker = document.createTreeWalker(t, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+                for(let node = walker.nextNode(); node; node = walker.nextNode()){
+                    if(node.nodeType === Node.TEXT_NODE){
+                        res += node.textContent;
+                    } else if(node.tagName === "BR"){
                         res += "\n";
-                        return;
-                    }
-                    if(node.tagName === "IMG"){
+                    } else if(node.tagName === "IMG"){
                         res += node.alt || node.title || "";
-                        return;
                     }
                 }
-                for(let i=0;i<node.childNodes.length;i++){
-                    walk(node.childNodes[i]);
+                return res;
+            }
+            default:
+                if(t != null){
+                    let res = "";
+                    (function walk(node){
+                        if(!node){ return; }
+                        if(node.nodeType === Node.TEXT_NODE){
+                            res += node.textContent;
+                            return;
+                        }
+                        if(node.nodeType === Node.ELEMENT_NODE){
+                            if(node.tagName === "BR"){
+                                res += "\n";
+                                return;
+                            }
+                            if(node.tagName === "IMG"){
+                                res += node.alt || node.title || "";
+                                return;
+                            }
+                        }
+                        for(let i=0;i<node.childNodes.length;i++){
+                            walk(node.childNodes[i]);
+                        }
+                    })(t);
+                    return res;
                 }
-            })(t);
-            return res;
+            break;
         }
     }
 
+    /**
+     * 自動生成されるIDの接頭辞には依存せず、投稿自身が参照する要素だけを取得する
+     * @param {*} post 投稿要素（DOM）
+     * @param {*} name ラベルの名前（id末尾の文字列）
+     * @returns ラベル要素（存在しない場合はnull）
+     */
+    function getPostLabelElement(post, name){
+        const labelIds = (post.getAttribute("aria-labelledby") || "").split(/\s+/);
+        const id = labelIds.find(id => id.endsWith("-" + name));
+        const labelled = id && post.querySelector("#" + CSS.escape(id));
+        if(labelled) return labelled;
+        if(name !== "author" && name !== "attachments") return null;
+        const selector = name === "author" ? ".x-middot-group" : '[id$="-attachments"]';
+        return Array.from(post.querySelectorAll(selector)).find(el =>
+            el.closest(QUOTE_FRAME) === post.closest(QUOTE_FRAME)
+        ) || null;
+    }
+
+    const QUOTE_FRAME = '[data-slot="embedded-tweet-frame"]';
+
+    // 未描画の本文を空文字と判定しない。添付のみの投稿は従来の判定を行う。
+    function canEvaluatePostText(post) {
+        if(x_update_type_value !== x_update_type.update_2026_12) return true;
+        const text = getPostTextTag(post);
+        if(text) return !!text.textContent.trim() || !!text.querySelector("img[alt]");
+        const media = getPostLabelElement(post, "attachments");
+        return !!media?.querySelector("img, video, " + QUOTE_FRAME);
+    }
+
     function getPostTextTag(post){
-        let r = post.getElementsByTagName("div");
-        for(let i=0;i<r.length;i++){
-            if(r[i].dataset.testid == TWEET_TEXT){
-                return r[i];
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const text = getPostLabelElement(post, "text");
+
+                if (text) {
+                    return text;
+                }
+
+                const candidates = post.querySelectorAll(
+                    'div[dir="auto"][lang]'
+                );
+
+                for (const candidate of candidates) {
+                    // 本文を探している投稿と同じ引用枠に限定する。
+                    if (candidate.closest(QUOTE_FRAME) !== post.closest(QUOTE_FRAME)) {
+                        continue;
+                    }
+                    return candidate;
+                }
+                return null;
             }
+            default:
+                let r = post.getElementsByTagName("div");
+                for(let i=0;i<r.length;i++){
+                    if(r[i].dataset.testid == TWEET_TEXT){
+                        return r[i];
+                    }
+                }
+                return document.createElement("div");
+            break;
         }
-        return document.createElement("div");
     }
 
     function getTrendWordCount(text){
@@ -2345,25 +2737,40 @@
         return url;
     }
 
+    // 引用や添付メディアのリンクではなく、投稿自身のURLから取得する
+    function getPostStatusParts(post) {
+        return post.dataset.href?.match(/^(?:https:\/\/(?:x|twitter)\.com)?\/(?<user>[A-Za-z0-9_]{1,15})\/status\/(?<id>\d+)(?:[/?#]|$)/)?.groups;
+    }
+
+    /**
+     * ポストIDを取得します（status/の後ろの数値）
+     * @param {*} post ポストデータ
+     * @returns ポストID、取得出来ない場合null
+     */
     function getPostId(post) {
-        try {
-            // ポスト内のすべてのリンクを取得
-            const links = post.querySelectorAll('a[href*="/status/"]');
-            
-            for (let link of links) {
-                const href = link.getAttribute('href');
-                if (href) {
-                    // status/の後ろの数値を抽出
-                    const match = href.match(/\/status\/(\d+)/);
-                    if (match && match[1]) {
-                        return match[1];
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return getPostStatusParts(post)?.id || null;
+            default:
+                try {
+                    // ポスト内のすべてのリンクを取得
+                    const links = post.querySelectorAll('a[href*="/status/"]');
+
+                    for (let link of links) {
+                        const href = link.getAttribute('href');
+                        if (href) {
+                            // status/の後ろの数値を抽出
+                            const match = href.match(/\/status\/(\d+)/);
+                            if (match && match[1]) {
+                                return match[1];
+                            }
+                        }
                     }
+                } catch (e) {
+                    console.warn('Error in getPostId:', e);
                 }
-            }
-        } catch (e) {
-            console.warn('Error in getPostId:', e);
+                return null;
         }
-        return null;
     }
 
     /* 指定ユーザーのポスト数をカウント */
@@ -2371,25 +2778,37 @@
         return checked_UserNameList.filter(item => item === userId).length;
     }
 
+    /**
+     * ポストが認証済みアカウントから投稿された物かを確認
+     * @param {*} post ポストデータ
+     * @returns 認証済みアカウントの場合true
+     */
     function isVerified(post){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("svg");
-        let t;
-        for(let i=0;i<a.length;i++){
-            if(a[i].dataset.testid == "icon-verified"){
-                t = a[i];
-                while(t != null && t != void 0 && t.role != "article"){
-                    if(t.role == "link" &&  t.tagName.toLowerCase() == "div"){
-                        return false;
-                    }
-                    t = t.parentElement;
-                }
-                if(getComputedStyle(a[i]).color != "rgb(29, 155, 240)"){
-                    return false;
-                }
-                return true;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const author = getPostLabelElement(post, "author");
+                return !!author?.querySelector('svg use[href*="#icon-verified-premium"]');
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("svg");
+                let t;
+                for(let i=0;i<a.length;i++){
+                    if(a[i].dataset.testid == "icon-verified"){
+                        t = a[i];
+                        while(t != null && t != void 0 && t.role != "article"){
+                            if(t.role == "link" &&  t.tagName.toLowerCase() == "div"){
+                                return false;
+                            }
+                            t = t.parentElement;
+                        }
+                        if(getComputedStyle(a[i]).color != "rgb(29, 155, 240)"){
+                            return false;
+                        }
+                        return true;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     function isDialog(post){
@@ -2418,52 +2837,71 @@
     /* ポストからユーザー名を取得 */
     /* dltAtがtrueのときはユーザー名から@を削除して返却 */
     function getPostUserName(post, dltAt){
-        let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(a[i].href.split("/")[a[i].href.split("/").length-1].replace("/", "").trim() == a[i].innerText.replace("@", "")){
-                if(dltAt){
-                    return a[i].innerText.replace("@", "");
-                } else {
-                    return a[i].innerText;
-                }
-                
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const user = getPostStatusParts(post)?.user || "";
+                return user && !dltAt ? "@" + user : user;
             }
+            default:
+                let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(a[i].href.split("/")[a[i].href.split("/").length-1].replace("/", "").trim() == a[i].innerText.replace("@", "")){
+                        if(dltAt){
+                            return a[i].innerText.replace("@", "");
+                        } else {
+                            return a[i].innerText;
+                        }
+
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * ポスト本体のURLを取得します
+     * @param {*} post ポストデータ
+     * @returns ポストURL、取得出来ない場合null
+     */
     function getPostUrl(post){
-        let a = post.getElementsByTagName("a");
-        for(let i=0;i<a.length;i++){
-            if(0 < a[i].getElementsByTagName("time").length){
-                return a[i].href;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const status = getPostStatusParts(post);
+                return status ? "https://x.com/" + status.user + "/status/" + status.id : null;
             }
-        }
-
-        try{
-            const links = post.querySelectorAll('a[href*="/status/"]');
-            for(const link of links){
-                const href = link.getAttribute('href');
-                if(!href){ continue; }
-                const m = href.match(/\/status\/(\d+)/);
-                if(m && m[1]){
-                    let cleanHref = href.split('?')[0].replace(/\/analytics(?:\/.*)?$/, "");
-                    if(cleanHref.startsWith('/')){
-                        return 'https://x.com' + cleanHref;
+            default:
+                let a = post.getElementsByTagName("a");
+                for(let i=0;i<a.length;i++){
+                    if(0 < a[i].getElementsByTagName("time").length){
+                        return a[i].href;
                     }
-                    return cleanHref;
                 }
-            }
-        } catch(e){
-            ;
-        }
 
-        const id = getPostId(post);
-        const user = getPostUserName(post, true);
-        if(id && user){
-            return 'https://x.com/' + user + '/status/' + id;
+                try{
+                    const links = post.querySelectorAll('a[href*="/status/"]');
+                    for(const link of links){
+                        const href = link.getAttribute('href');
+                        if(!href){ continue; }
+                        const m = href.match(/\/status\/(\d+)/);
+                        if(m && m[1]){
+                            let cleanHref = href.split('?')[0].replace(/\/analytics(?:\/.*)?$/, "");
+                            if(cleanHref.startsWith('/')){
+                                return 'https://x.com' + cleanHref;
+                            }
+                            return cleanHref;
+                        }
+                    }
+                } catch(e){
+                    ;
+                }
+
+                const id = getPostId(post);
+                const user = getPostUserName(post, true);
+                if(id && user){
+                    return 'https://x.com/' + user + '/status/' + id;
+                }
+                return null;
         }
-        return null;
     }
 
     function AccountSpaceCount(post){
@@ -2471,37 +2909,69 @@
         return (name.trim().match(/[ \u3000][ぁ-んァ-ヶー一-龯]/g) || []).length;
     }
 
+    /**
+     * ポストのアカウントネーム（表示名）を取得します（@から始まらない方）
+     * @param {*} post ポストデータ
+     * @returns ポストのアカウントネーム、取得出来ない場合空文字
+     */
     function getPostAccountName(post){
-        let a = post.getElementsByTagName("a");
-        let postId = getPostUserName(post, true);
-        for(let i=0;i<a.length;i++){
-            if(a[i].role == "link" && a[i].href.endsWith(postId) && a[i].innerText.trim() != ""){
-                return a[i].innerText;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const author = getPostLabelElement(post, "author");
+                return author?.querySelector('a[href] [dir="auto"]')?.textContent.trim() || "";
             }
+            default:
+                let a = post.getElementsByTagName("a");
+                let postId = getPostUserName(post, true);
+                for(let i=0;i<a.length;i++){
+                    if(a[i].role == "link" && a[i].href.endsWith(postId) && a[i].innerText.trim() != ""){
+                        return a[i].innerText;
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * 現在の検索ワードを取得します（
+     * @returns 現在の検索ワード、取得出来ない場合空文字
+     */
     function getSearchWord() {
-        if(document.getElementById("typeaheadDropdown-3") != null){ return "";}
-        let input_lst = document.getElementsByTagName("input");
-        for(const item of input_lst){
-            if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                return item.value.trim();
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                // 入力途中の文字列ではなく、表示中の検索結果のクエリを使う
+                return new URL(location.href).searchParams.get("q")?.trim() || "";
+            default:
+                if(document.getElementById("typeaheadDropdown-3") != null){ return "";}
+                let input_lst = document.getElementsByTagName("input");
+                for(const item of input_lst){
+                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
+                        return item.value.trim();
+                    }
+                }
+                return "";
         }
-        return "";
     }
 
+    /**
+     * 現在、検索ワードが入力中かどうかを判定します（入力欄にフォーカスがあるかどうか）
+     * @returns 検索ワード入力中の場合true
+     */
     function isSearchWordEditing() {
-        if(document.getElementById("typeaheadDropdown-3") != null){ return true;}
-        let input_lst = document.getElementsByTagName("input");
-        for(const item of input_lst){
-            if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                return item === document.activeElement;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                // 検索ワードは入力欄ではなくURLから取得するため、入力中かどうかを考慮する必要はない
+                return false;
+            default:
+                if(document.getElementById("typeaheadDropdown-3") != null){ return true;}
+                let input_lst = document.getElementsByTagName("input");
+                for(const item of input_lst){
+                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
+                        return item === document.activeElement;
+                    }
+                }
+                return false;
         }
-        return false;
     }
 
     /*
@@ -2583,8 +3053,17 @@
         return res;
     }
 
+    /*
+     * 投稿の表示行を取得します
+     * - Return: 投稿の表示行の要素
+     */
     function getPostViewLine() {
-        return document.querySelector('[data-testid="primaryColumn"]');
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return document.querySelector('main');
+            default:
+                return document.querySelector('[data-testid="primaryColumn"]');
+        }
     }
 
     /*
@@ -2603,12 +3082,21 @@
     }
 
     function isPostTree(post) {
-        const tweet = post.closest('[data-testid="tweet"]');
-        if (!tweet) return false;
-        const avatar = tweet.querySelector('[data-testid="Tweet-User-Avatar"]');
-        if (!avatar) return false;
-        const avatarColumn = avatar.parentElement;
-        return avatarColumn.children.length > 1;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // 会話ツリーの場合、アイコンの列に前後のポストとつなぐ線の要素が追加される
+                const avatar = post.querySelector('[data-post-avatar]');
+                if (!avatar || avatar.closest('[data-slot="embedded-tweet-frame"]')) return false;
+                return avatar.parentElement.children.length > 1;
+            }
+            default:
+                const tweet = post.closest('[data-testid="tweet"]');
+                if (!tweet) return false;
+                const avatar = tweet.querySelector('[data-testid="Tweet-User-Avatar"]');
+                if (!avatar) return false;
+                const avatarColumn = avatar.parentElement;
+                return avatarColumn.children.length > 1;
+        }
     }
 
     function isAutoTranslationPost(post, checkQuotedPost = false) {
@@ -2636,115 +3124,155 @@
 
     /* ポスト本体（引用元を除く）が自動翻訳されているか判定 */
     function isSelfAutoTranslationPost(post) {
-        let isTranslated = false;
-        try {
-            if (!post) {
-                return isTranslated;
-            }
-
-            const tweetText = post.querySelector('[data-testid="tweetText"]');
-            if (!tweetText) {
-                return isTranslated;
-            }
-
-            const translationBlock = tweetText.previousElementSibling;
-            if (!translationBlock) {
-                return isTranslated;
-            }
-
-            const buttons = translationBlock.getElementsByTagName('button');
-
-            if (buttons.length === 0) {
-                return isTranslated;
-            }
-
-            const svg = getTranslationIconSvg(translationBlock);
-            if (!svg) {
-                return isTranslated;
-            }
-
-            for (const button of buttons) {
-                if ((svg.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                    continue;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                try {
+                    return !!post && getAutoTranslationIcon2026_12(post, false) != null;
+                } catch (e) {
+                    return false;
                 }
+            default:
+                let isTranslated = false;
+                try {
+                    if (!post) {
+                        return isTranslated;
+                    }
 
-                const textElements = translationBlock.querySelectorAll('span, div');
-                let hasTextBetween = false;
+                    const tweetText = post.querySelector('[data-testid="tweetText"]');
+                    if (!tweetText) {
+                        return isTranslated;
+                    }
 
-                for (const textElement of textElements) {
-                    if (textElement.contains(svg) || textElement.contains(button)) {
-                        continue;
+                    const translationBlock = tweetText.previousElementSibling;
+                    if (!translationBlock) {
+                        return isTranslated;
                     }
-                    if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                        continue;
+
+                    const buttons = translationBlock.getElementsByTagName('button');
+
+                    if (buttons.length === 0) {
+                        return isTranslated;
                     }
-                    if ((textElement.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                        continue;
+
+                    const svg = getTranslationIconSvg(translationBlock);
+                    if (!svg) {
+                        return isTranslated;
                     }
-                    if (textElement.textContent && textElement.textContent.trim() !== '') {
-                        hasTextBetween = true;
-                        break;
+
+                    for (const button of buttons) {
+                        if ((svg.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                            continue;
+                        }
+
+                        const textElements = translationBlock.querySelectorAll('span, div');
+                        let hasTextBetween = false;
+
+                        for (const textElement of textElements) {
+                            if (textElement.contains(svg) || textElement.contains(button)) {
+                                continue;
+                            }
+                            if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                                continue;
+                            }
+                            if ((textElement.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                                continue;
+                            }
+                            if (textElement.textContent && textElement.textContent.trim() !== '') {
+                                hasTextBetween = true;
+                                break;
+                            }
+                        }
+
+                        if (hasTextBetween) {
+                            isTranslated = true;
+                            break;
+                        }
                     }
+
+                    return isTranslated;
+                } catch (e) {
+                    return false;
                 }
-
-                if (hasTextBetween) {
-                    isTranslated = true;
-                    break;
-                }
-            }
-
-            return isTranslated;
-        } catch (e) {
-            return false;
         }
     }
 
     function isQuotedAutoTranslationPost(quotedPost) {
-        try {
-            if (!quotedPost) {
-                return false;
-            }
-
-            const tweetText = quotedPost.querySelector('[data-testid="tweetText"]');
-            if (!tweetText) {
-                return false;
-            }
-
-            const translationBlock = tweetText.previousElementSibling;
-            if (!translationBlock) {
-                return false;
-            }
-
-            if (translationBlock.querySelector('[data-testid]')) {
-                return false;
-            }
-
-            if (translationBlock.querySelector('a, button, [role="button"], [role="link"]')) {
-                return false;
-            }
-
-            const svg = getTranslationIconSvg(translationBlock);
-            if (!svg) {
-                return false;
-            }
-
-            const textElements = translationBlock.querySelectorAll('span, div');
-            for (const textElement of textElements) {
-                if (textElement.contains(svg)) {
-                    continue;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                try {
+                    return !!quotedPost && getAutoTranslationIcon2026_12(quotedPost, true) != null;
+                } catch (e) {
+                    return false;
                 }
-                if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
-                    continue;
-                }
-                if (textElement.textContent && textElement.textContent.trim() !== '') {
-                    return true;
-                }
-            }
+            default:
+                try {
+                    if (!quotedPost) {
+                        return false;
+                    }
 
-            return false;
-        } catch (e) {
-            return false;
+                    const tweetText = quotedPost.querySelector('[data-testid="tweetText"]');
+                    if (!tweetText) {
+                        return false;
+                    }
+
+                    const translationBlock = tweetText.previousElementSibling;
+                    if (!translationBlock) {
+                        return false;
+                    }
+
+                    if (translationBlock.querySelector('[data-testid]')) {
+                        return false;
+                    }
+
+                    if (translationBlock.querySelector('a, button, [role="button"], [role="link"]')) {
+                        return false;
+                    }
+
+                    const svg = getTranslationIconSvg(translationBlock);
+                    if (!svg) {
+                        return false;
+                    }
+
+                    const textElements = translationBlock.querySelectorAll('span, div');
+                    for (const textElement of textElements) {
+                        if (textElement.contains(svg)) {
+                            continue;
+                        }
+                        if ((svg.compareDocumentPosition(textElement) & Node.DOCUMENT_POSITION_FOLLOWING) === 0) {
+                            continue;
+                        }
+                        if (textElement.textContent && textElement.textContent.trim() !== '') {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                } catch (e) {
+                    return false;
+                }
         }
+    }
+
+    /**
+     * 自動翻訳の表示に使われているGrokアイコンを取得します（新レイアウトのみで使用）
+     * 「このポストを説明する」ボタン等、ボタン・リンク内のGrokアイコンは対象外
+     * @param {*} root 検索対象の要素（ポストまたは引用ポスト）
+     * @param {*} includeQuoted trueの場合、root内の引用ポストのアイコンも対象とする
+     * @returns 自動翻訳アイコンの要素、存在しない場合null
+     */
+    function getAutoTranslationIcon2026_12(root, includeQuoted) {
+        for (const icon of root.querySelectorAll('svg[data-icon="icon-logo-grok"]')) {
+            const control = icon.closest('button, a, [role="button"], [role="group"]');
+            if (control && root.contains(control)) {
+                continue;
+            }
+            const quotedFrame = icon.closest('[data-slot="embedded-tweet-frame"]');
+            if (!includeQuoted && quotedFrame && root.contains(quotedFrame)) {
+                continue;
+            }
+            return icon;
+        }
+        return null;
     }
 
     function getTranslationIconSvg(block) {
@@ -2763,15 +3291,21 @@
 
     function getQuotePostElement(postElement) {
         if (!postElement) return null;
-        const linkElements = postElement.querySelectorAll('[role="link"]');
-        for (const linkEl of linkElements) {
-            const hasUserName = linkEl.querySelector('[data-testid="User-Name"]');
-            
-            if (hasUserName) {
-            return linkEl.parentElement;
-            }
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return postElement.querySelector(QUOTE_FRAME) ||
+                    getPostLabelElement(postElement, "attachments")?.querySelector('[role="link"][data-href*="/status/"]:has(article)') || null;
+            default:
+                const linkElements = postElement.querySelectorAll('[role="link"]');
+                for (const linkEl of linkElements) {
+                    const hasUserName = linkEl.querySelector('[data-testid="User-Name"]');
+
+                    if (hasUserName) {
+                        return linkEl.parentElement;
+                    }
+                }
+                return null;
         }
-        return null;
     }
 
     /*
@@ -2789,19 +3323,55 @@
                 return;
             }
             const target = event.target;
-            if(!(target instanceof Element) || !target.closest('[data-testid="caret"]')){
-                return;
+            let sourcePost;
+            let trigger;
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12: {
+                    if(!(target instanceof Element)){ return; }
+                    trigger = target.closest('button[aria-haspopup="menu"]');
+                    sourcePost = trigger?.closest(POST_SELECTOR_2026_12);
+                    const control = trigger?.closest('[data-engagement-action], [role="group"], [role="link"]');
+                    if(!sourcePost || (control && control !== sourcePost)){
+                        return;
+                    }
+                    break;
+                }
+                default:
+                    if(!(target instanceof Element) || !target.closest('[data-testid="caret"]')){
+                        return;
+                    }
+                    sourcePost = target.closest('article[data-testid="tweet"]');
+                    break;
             }
 
-            const sourcePost = target.closest('article[data-testid="tweet"]');
             const addMenuItem = function(){
-                const dropdowns = document.querySelectorAll('[data-testid="Dropdown"]');
-                const dropdown = dropdowns[dropdowns.length - 1];
+                let dropdown;
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12: {
+                        // 他のメニューに追加しないよう、開いたボタンと関連付けられたものに限定する
+                        const menuId = trigger.getAttribute("aria-controls");
+                        dropdown = menuId ? document.getElementById(menuId) :
+                            trigger.id && document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(trigger.id) + '"]');
+                        break;
+                    }
+                    default:
+                        const dropdowns = document.querySelectorAll('[data-testid="Dropdown"]');
+                        dropdown = dropdowns[dropdowns.length - 1];
+                        break;
+                }
                 if(!dropdown){
                     return false;
                 }
 
-                const userName = getExtensionMuteMenuUserName(dropdown, sourcePost);
+                let userName;
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12:
+                        userName = getPostUserName(sourcePost, true);
+                        break;
+                    default:
+                        userName = getExtensionMuteMenuUserName(dropdown, sourcePost);
+                        break;
+                }
                 if(!userName){
                     return false;
                 }
@@ -2820,6 +3390,15 @@
                 }
 
                 const extensionMenuItem = menuItems[menuItems.length - 1].cloneNode(true);
+                switch(x_update_type_value) {
+                    case x_update_type.update_2026_12:
+                        // 複製元のIDやハイライト状態を引き継がないようにする
+                        for(const element of [extensionMenuItem, ...extensionMenuItem.querySelectorAll("[id]")]){
+                            element.removeAttribute("id");
+                        }
+                        extensionMenuItem.removeAttribute("data-highlighted");
+                        break;
+                }
                 extensionMenuItem.dataset.xsfExtensionMuteMenu = "true";
                 extensionMenuItem.dataset.xsfMuteUser = userName.toUpperCase();
                 const menuLabel = "@" + userName + "さんをミュート（拡張機能）";
@@ -2997,7 +3576,12 @@
         if (!quotedPost) {
             return "";
         }
-        return getPostTextTag(quotedPost)?.innerText || "";
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12:
+                return getPostText(quotedPost);
+            default:
+                return getPostTextTag(quotedPost)?.innerText || "";
+        }
     }
 
     /**
@@ -3009,6 +3593,10 @@
         return getQuotePostElement(post) !== null;
     }
 
+    /**
+     * ポストをクリックした際に新しいウィンドウで開くように設定します
+     * @param {*} post ポストデータ
+     */
     function postTapNewWindow(post) {
         if(!post || post.dataset.xsfPostTapNewWindowAdded === "true"){
             return;
@@ -3038,12 +3626,22 @@
                 return;
             }
 
-            if(target.closest('a, button, input, textarea, select, label, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"]')){
+            const interactive = target.closest('a, button, input, textarea, select, label, summary, [role="button"], [role="link"], [role="menuitem"], [contenteditable="true"]');
+            if(interactive && interactive !== post){
                 return;
             }
 
-            if(target.closest('[data-testid="caret"], [data-testid="reply"], [data-testid="retweet"], [data-testid="like"], [data-testid="bookmark"], [data-testid="videoComponent"], [data-testid="placementTracking"]')){
-                return;
+            switch(x_update_type_value) {
+                case x_update_type.update_2026_12:
+                    if(target.closest('video, [data-press-control], [data-engagement-action]')){
+                        return;
+                    }
+                    break;
+                default:
+                    if(target.closest('[data-testid="caret"], [data-testid="reply"], [data-testid="retweet"], [data-testid="like"], [data-testid="bookmark"], [data-testid="videoComponent"], [data-testid="placementTracking"]')){
+                        return;
+                    }
+                    break;
             }
 
             const postUrl = getPostUrl(post);
@@ -3058,117 +3656,435 @@
         }, true);
     }
 
+    /**
+     * ホーム画面でフォロータブをクリックします
+     * @param {*} retryCount リトライ回数
+     */
     function FollowingTabClick(retryCount = 0) {
         if(followingTabClick) { return; }
-        let tabList, tabs;
-        try {
-            tabList = document.querySelector('[role="tablist"]');
-            if (!tabList) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-                } else {
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const followingTab = getFollowingTab2026_12();
+                if (!followingTab) {
+                    if (retryCount < 10) {
+                        retryCount++;
+                        setTimeout(function() { FollowingTabClick(retryCount); }, 100);
+                    }
                     return false;
                 }
-            }
-            tabs = tabList.querySelectorAll('[role="tab"]');
-            const followingTab = tabs[1];
-            if (!followingTab) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-                } else {
-                    return false;
-                }
-            }
-            if (followingTab.getAttribute('aria-selected') === 'true') {
                 followingTabClick = true;
-                // すでにフォロー中タブが選択されていたら最新クリック処理へ
+                if (followingTab.getAttribute('aria-selected') !== 'true') {
+                    followingTab.click();
+                }
                 SortLatestClick();
                 return;
             }
-            followingTab.click();
-            followingTabClick = true;
-            // クリックできたら最新クリック処理へ
-            SortLatestClick();
-        } catch (e) {
-            if (retryCount < 10) {
-                retryCount++;
-                setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-            } else {
-                return false;
-            }
+            default:
+                return checkLegacyHome();
         }
     }
-    
+
+    // 旧UI。投稿ツールバーのボタンは候補に含めない。
+    function legacyVisible(element) {
+        return element.isConnected && element.getClientRects().length > 0 &&
+            getComputedStyle(element).visibility === "visible" &&
+            !element.closest('[aria-hidden="true"], [hidden], [inert]');
+    }
+
+    function getFollowingTabDefault() {
+        const lists = [];
+        for(const list of document.querySelectorAll('[role="tablist"]')) {
+            if(!legacyVisible(list) || list.closest('article, [role="dialog"], [role="toolbar"], [data-testid="toolBar"]')) continue;
+            const snap = list.matches('[data-testid="ScrollSnap-List"]');
+            if(!snap && !list.closest('main, header, [role="main"], [data-testid="primaryColumn"]')) continue;
+            // モバイルでは primaryColumn の外や別の階層にタブが置かれる場合もある。
+            const tabs = Array.from(list.querySelectorAll('[role="tab"][aria-selected]'))
+                .filter(tab => tab.closest('[role="tablist"]') === list && legacyVisible(tab));
+            if(tabs.length < 2 || tabs.filter(t => t.getAttribute("aria-selected") === "true").length !== 1) continue;
+            if(tabs[1].matches('[aria-disabled="true"], [disabled]')) continue;
+            lists.push({ snap, tab: tabs[1] });
+        }
+        const preferred = lists.filter(entry => entry.snap);
+        const candidates = preferred.length ? preferred : lists;
+        return candidates.length === 1 ? candidates[0].tab : null;
+    }
+
+    // モバイルではメニューがダイアログ内に入ることがある。入れ子は一つとして扱う。
+    function legacySortSurfaces() {
+        const selector = '[role="menu"], [role="dialog"], [data-testid="sheetDialog"], [aria-modal="true"]';
+        const visible = Array.from(document.querySelectorAll(selector)).filter(legacyVisible);
+        return visible.filter(node => !visible.some(other => other !== node && other.contains(node)));
+    }
+
+    function getLegacySortItems(menu) {
+        const standard = getLegacyDropdownItems(menu);
+        if(standard) return standard;
+
+        // 下部シートにはキャンセルボタンもあるため、単純に2番目のボタンを押さない。
+        if(!menu.matches('[role="menu"], [data-testid="sheetDialog"]') &&
+            !menu.querySelector('[data-testid="sheetCancel"], [role="menu"], [data-testid="sheetDialog"]')) return null;
+        const actions = '[role="menuitem"], [role="menuitemradio"], [role="radio"], button, [role="button"]';
+        const rows = Array.from(menu.querySelectorAll(actions)).filter(row =>
+            legacyVisible(row) && !row.querySelector(actions) &&
+            !row.matches('[data-testid="sheetCancel"], [data-testid="confirmationSheetCancel"]')
+        );
+        if(rows.length < 2 || rows.length > 3) return null;
+        const [first, second, extra] = rows;
+        if(first.parentElement !== second.parentElement || first.nextElementSibling !== second ||
+            first.getAttribute("role") !== second.getAttribute("role")) return null;
+        if(extra && !extra.matches('button, [role="button"]')) return null;
+        const pair = [first, second];
+        if(pair.some(row => row.closest('a, [disabled], [aria-disabled="true"]') ||
+            row.querySelector('a, input, textarea') || !row.textContent.trim())) return null;
+
+        // 旧UIのチェックマーク、または明示的な二択のラジオ項目を確認する。
+        const checked = pair.filter(row =>
+            row.querySelector('svg path[d^="M9.64 18.952"]') ||
+            (row.matches('[role="menuitemradio"], [role="radio"]') &&
+                row.getAttribute("aria-checked") === "true")
+        );
+        if(checked.length !== 1) return null;
+        const unchecked = checked[0] === first ? second : first;
+        if(unchecked.querySelector("svg")) return null;
+        return { latest: second, selected: checked[0] };
+    }
+
+    function getLegacyDropdownItems(menu) {
+        const dropdowns = menu.querySelectorAll('[data-testid="Dropdown"]');
+        if(dropdowns.length !== 1 || !legacyVisible(dropdowns[0])) return null;
+        const dropdown = dropdowns[0];
+        const items = dropdown.querySelectorAll(':scope > [role="menuitem"]');
+        if(dropdown.children.length !== 3 || dropdown.firstElementChild.hasAttribute("role") ||
+            items.length !== 2) return null;
+
+        // 見出し + 人気 + 最新。それぞれ本文とチェック用の領域がある。
+        for(const item of items) {
+            if(!legacyVisible(item) || item.children.length !== 2 ||
+                item.firstElementChild.tagName !== "DIV" || item.lastElementChild.tagName !== "DIV" ||
+                item.matches('[aria-disabled="true"], a, [disabled]') ||
+                item.querySelector('a, button, [role="menu"], [role="menuitem"]')) return null;
+        }
+        const checked = Array.from(items).filter(item => item.lastElementChild.querySelector("svg"));
+        return { latest: items[1], selected: checked.length === 1 ? checked[0] : null };
+    }
+
+    let legacyWatchStarted = false;
+    let legacyHomeActive = false;
+    let legacyHomeInitialized = false;
+    let legacyVisit = 0;
+    const isLegacyHome = () => x_update_type_value === x_update_type.default &&
+        X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB && /^\/home\/?$/.test(location.pathname);
+
+    // ホームを離れた時点で進行中の処理は止める。ポスト閲覧中は初期設定済みのままにする。
+    function checkLegacyHome() {
+        const home = !!isLegacyHome();
+        if(!home) {
+            if(legacyHomeActive) {
+                legacyHomeActive = false;
+                ++legacyVisit;
+            }
+            // /user/status/123、/i/web/status/123、画像・動画・引用一覧等も含む。
+            // ポストから別画面に移った場合も判定するため、非ホーム間の遷移も確認する。
+            if(!/\/(?:status|statuses)\/\d+(?:\/|$)/.test(location.pathname)) {
+                legacyHomeInitialized = false;
+            }
+            return;
+        }
+
+        if(legacyHomeActive) return;
+        legacyHomeActive = true;
+        if(legacyHomeInitialized) return;
+
+        // 非同期の待機中に手動操作された場合も、戻ったときに上書きしない。
+        legacyHomeInitialized = true;
+        selectLegacyFollowing(++legacyVisit);
+    }
+
+    // 自動で開く旧UIの並べ替えメニューだけを一時的に描画範囲外にする。
+    // display / visibility は変えず、Xのレイアウトと既存の判定を維持する。
+    function maskLegacySortMenu(active, menus) {
+        if(typeof MutationObserver === "undefined" || !document.body ||
+            !window.matchMedia?.("(pointer: coarse), (max-width: 768px)").matches) return null;
+
+        const property = "clip-path";
+        const mask = "inset(50%)";
+        const existing = new Set(menus());
+        let masked = null;
+        let original = "";
+        let priority = "";
+        let stopped = false;
+        let frame = null;
+        const observer = new MutationObserver(update);
+        const timeout = setTimeout(stop, 3500);
+
+        function stop() {
+            if(stopped) return;
+            stopped = true;
+            observer.disconnect();
+            if(frame !== null) cancelAnimationFrame(frame);
+            clearTimeout(timeout);
+            restore();
+        }
+
+        function restore() {
+            if(!masked) return;
+            const style = masked.style;
+            masked = null;
+            if(style.getPropertyValue(property) !== mask || style.getPropertyPriority(property) !== "important") return;
+            if(original) style.setProperty(property, original, priority);
+            else style.removeProperty(property);
+        }
+
+        function update() {
+            if(stopped) return;
+            if(!active()) return stop();
+            const visible = menus();
+            if(visible.length > 1) return stop();
+            const menu = visible[0];
+            if(masked && menu !== masked) restore();
+            if(masked) {
+                if(!getLegacySortItems(menu)) restore();
+                return;
+            }
+            if(!menu || existing.has(menu)) return;
+            const items = getLegacySortItems(menu);
+            if(!items?.selected) return;
+            masked = menu;
+            original = menu.style.getPropertyValue(property);
+            priority = menu.style.getPropertyPriority(property);
+            menu.style.setProperty(property, mask, "important");
+        }
+
+        observer.observe(document.body, {
+            subtree: true, childList: true, attributes: true,
+            attributeFilter: ["role", "aria-hidden", "data-testid", "hidden", "aria-checked", "d"]
+        });
+        // レイアウト確定がDOM挿入より遅れる場合は次の描画直前にも確認する。
+        function beforePaint() {
+            frame = null;
+            update();
+            if(!stopped && !masked) frame = requestAnimationFrame(beforePaint);
+        }
+        frame = requestAnimationFrame(beforePaint);
+        return stop;
+    }
+
+    async function selectLegacyFollowing(visit) {
+        let cancelled = false;
+        let unmask = null;
+        const cancel = event => {
+            if(!event.isTrusted) return;
+            cancelled = true;
+            unmask?.();
+        };
+        const interrupt = ["pointerdown", "touchstart", "keydown", "pagehide"];
+        for(const type of interrupt) window.addEventListener(type, cancel, true);
+        const active = () => !cancelled && visit === legacyVisit && isLegacyHome();
+        const menus = legacySortSurfaces;
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        try {
+            // タブの再描画中にクリックが既に並べ替えを開いた場合も同じ処理で引き取る。
+            let requested = null;
+            const latestEnabled = X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT;
+            function clickTab(tab) {
+                if(!unmask) unmask = maskLegacySortMenu(active, menus);
+                requested = tab;
+                tab.click();
+            }
+
+            await delay(250);
+            let previous = null;
+            let clicks = 0;
+            let retryAfter = 0;
+            let opened = false;
+            for(let i = 0; i < 100 && active(); i++) {
+                const visible = menus();
+                if(visible.length) {
+                    if(!requested || visible.length !== 1) return;
+                    opened = true;
+                    break;
+                }
+                const tab = getFollowingTabDefault();
+                if(tab && tab === previous) {
+                    if(tab.getAttribute("aria-selected") === "true") {
+                        if(!latestEnabled) return;
+                        if(tab.matches('[aria-haspopup="menu"][aria-expanded="false"]')) {
+                            clickTab(tab);
+                            opened = true;
+                            break;
+                        }
+                        if(requested && tab.matches('[aria-haspopup="menu"][aria-expanded="true"]')) {
+                            opened = true;
+                            break;
+                        }
+                    } else if(tab.getAttribute("aria-selected") === "false" && clicks < 2 && i >= retryAfter) {
+                        clickTab(tab);
+                        clicks++;
+                        retryAfter = i + 15;
+                    }
+                }
+                previous = tab;
+                await delay(50);
+            }
+            if(!opened || !active()) return;
+
+            // 画面遷移中はシートが一度外れたり別ノードで作り直されたりする。
+            // 毎回、現在表示中の唯一の候補を検証。未確定の項目は押さない。
+            let retried = false;
+            for(let i = 0; i < 80; i++) {
+                if(!active()) return;
+                const visible = menus();
+                if(visible.length > 1) return;
+                if(visible.length) {
+                    const current = visible[0];
+                    const items = getLegacySortItems(current);
+                    if(items) {
+                        const tab = getFollowingTabDefault();
+                        if(tab && tab.getAttribute("aria-selected") !== "true") {
+                            await delay(25);
+                            continue;
+                        }
+                        if(!latestEnabled || (retried && items.selected === items.latest)) break;
+                        if(items.selected) {
+                            items.latest.click();
+                            await delay(200);
+                            if(!active()) return;
+                            // 再描画で一時的に候補が消えても、すぐに成功とは判定しない。
+                            let remaining = null;
+                            for(let j = 0; j < 5; j++) {
+                                if(!active()) return;
+                                const after = menus();
+                                if(after.length > 1) return;
+                                remaining = after.length ? getLegacySortItems(after[0]) : null;
+                                if(remaining?.selected) break;
+                                await delay(25);
+                            }
+                            if(!retried && remaining?.selected && remaining.selected !== remaining.latest) {
+                                // 初回クリックがアニメーション中に無視されたときのみ1回再試行。
+                                retried = true;
+                                await delay(100);
+                                continue;
+                            }
+                            break;
+                        }
+                    }
+                }
+                await delay(25);
+            }
+            if(!active()) return;
+            const remaining = menus();
+            if(remaining.length !== 1) return;
+            const current = remaining[0];
+            const opener = getFollowingTabDefault();
+            const expanded = opener?.matches('[aria-expanded="true"][aria-selected="true"][aria-haspopup="menu"]');
+            // DOMを判別できないとき、他の項目はクリックせず、開いたタブ自身で閉じる。
+            if(!getLegacySortItems(current)) {
+                if(expanded && requested === opener && current.matches('[data-testid="sheetDialog"]')) opener.click();
+                return;
+            }
+            const menu = current;
+            const stillOpen = () => active() && legacyVisible(menu) &&
+                menus().length === 1 && menus()[0] === menu && getLegacySortItems(menu);
+            const target = menu.contains(document.activeElement) ? document.activeElement : menu;
+            target.dispatchEvent(new KeyboardEvent("keydown", {
+                key: "Escape", code: "Escape", keyCode: 27, which: 27, bubbles: true, cancelable: true
+            }));
+            await delay(150);
+            if(!stillOpen()) return;
+            const closeTab = getFollowingTabDefault();
+            if(closeTab?.matches('[aria-expanded="true"][aria-selected="true"][aria-haspopup="menu"]')) {
+                closeTab.click();
+            } else {
+                const cancelButton = menu.querySelector('[data-testid="sheetCancel"]');
+                if(cancelButton && legacyVisible(cancelButton)) cancelButton.click();
+            }
+            if(unmask) await delay(150);
+        } finally {
+            unmask?.();
+            for(const type of interrupt) window.removeEventListener(type, cancel, true);
+        }
+    }
+
     function FollowTabCheck() {
-        if(X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB && location.href.startsWith("https://x.com/home")) {
+        if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB) return;
+        if(x_update_type_value === x_update_type.default) {
+            if(!legacyWatchStarted) {
+                legacyWatchStarted = true;
+                window.addEventListener("popstate", checkLegacyHome);
+                window.addEventListener("pageshow", checkLegacyHome);
+                window.navigation?.addEventListener("currententrychange", checkLegacyHome);
+                // Navigation API が使えない環境でもURLだけは定期確認する。
+                setInterval(checkLegacyHome, 500);
+            }
+            checkLegacyHome();
+            return;
+        }
+        if(location.href.startsWith("https://x.com/home")) {
             setTimeout(FollowingTabClick, 100);
         }
+    }
+
+    /**
+     * ホーム画面の「フォロー中」タブを取得します（新レイアウトのみで使用）
+     * @returns 「フォロー中」タブの要素、存在しない場合null
+     */
+    function getFollowingTab2026_12() {
+        return document.querySelector('[role="tab"][data-pinned-timeline="following"]') ||
+            document.querySelector('main [role="tablist"]')?.querySelectorAll('[role="tab"]')[1] || null;
     }
 
     /* ソートメニューの最新項目選択一連処理 */
     function SortLatestClick(retryCount = 0) {
         if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT) { return; }
         if(sortMenuLatestClick) { return; }
-        try {
-            let sortButtons = document.querySelectorAll('[aria-haspopup="menu"]');
-            let sortButton = null;
-            
-            for(let btn of sortButtons) {
-                let tablist = btn.closest('[role="tablist"]');
-                if(tablist) {
-                    sortButton = btn;
-                    break;
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                // 選択中の「フォロー中」タブ自体が並び替えメニューを開くボタンになっているため、選択されるまで待つ
+                const sortButton = getFollowingTab2026_12();
+                if (!sortButton || sortButton.getAttribute('aria-selected') !== 'true' || sortButton.getAttribute('aria-haspopup') !== 'menu') {
+                    if (retryCount < 30) {
+                        retryCount++;
+                        setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                    }
+                    return;
                 }
-            }
-            
-            if (!sortButton) {
-                if (retryCount < 10) {
-                    retryCount++;
-                    setTimeout(function() { SortLatestClick(retryCount); }, 15);
+                if (sortButton.getAttribute('aria-expanded') !== 'true') {
+                    sortButton.click();
                 }
+                setTimeout(function() { SelectLatestMenuItem(0);}, 15);
                 return;
             }
-            sortButton.click();
-            setTimeout(function() { SelectLatestMenuItem(0);}, 15);
-        } catch (e) {
-            if (retryCount < 10) {
-                retryCount++;
-                setTimeout(function() { SortLatestClick(retryCount); }, 15);
-            }
+            default:
+                return;
         }
     }
 
     /* ソートメニューの最新項目選択 */
     function SelectLatestMenuItem(retryCount = 0) {
-        try {
-            let menuItems = document.querySelectorAll('[role="menuitem"], [role="menuitemradio"]');
-            
-            if (menuItems.length === 0) {
-                if (retryCount < 30) {
-                    retryCount++;
-                    setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+        switch(x_update_type_value) {
+            case x_update_type.update_2026_12: {
+                const followingTab = getFollowingTab2026_12();
+                const menu = followingTab?.id ? document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(followingTab.id) + '"]') : null;
+                const menuItems = menu ? menu.querySelectorAll('[role="menuitemradio"], [role="menuitem"]') : [];
+                if (menuItems.length === 0) {
+                    if (retryCount < 30) {
+                        retryCount++;
+                        setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
+                    }
+                    return;
                 }
-                return;
-            }
-            if (menuItems.length < 2) { return false; }
-            let latestMenuItem = menuItems[1];
-            if (latestMenuItem.getAttribute('aria-checked') === 'true') {
+                if (menuItems.length < 2) { return false; }
+                const latestMenuItem = menuItems[0];
                 sortMenuLatestClick = true;
-                document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                if (latestMenuItem.getAttribute('aria-checked') === 'true') {
+                    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
+                    return;
+                }
+                latestMenuItem.click();
                 return;
             }
-            latestMenuItem.click();
-            sortMenuLatestClick = true;
-        } catch (e) {
-            if (retryCount < 30) {
-                retryCount++;
-                setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
-            } else {
-                sortMenuLatestClick = false;
-                return false;
-            }
+            default:
+                return;
         }
     }
 
