@@ -663,21 +663,24 @@
                         iconSpan.style.fontSize = "2rem";
                         iconSpan.style.width = "3rem";
                         iconSpan.style.textAlign = "center";
+                        iconSpan.style.flexShrink = "0";
+                        iconSpan.style.lineHeight = "1";
+                        iconSpan.style.display = "block";
 
                         const textSpan = document.createElement("span");
                         textSpan.className = CLASS_LINK_TEXT;
                         textSpan.textContent = labeltxt;
-                        textSpan.style.position = "absolute";
-                        textSpan.style.top = "50%";
-                        textSpan.style.transform = "translateY(-50%)";
-                        textSpan.style.left = "3rem";
-                        textSpan.style.padding = "0 0.2rem 0.2rem 0.2rem";
+                        textSpan.style.flex = "1";
+                        textSpan.style.minWidth = "0";
+                        textSpan.style.padding = "0 0.2rem";
                         textSpan.style.fontSize = "0.85rem";
                         textSpan.style.fontWeight = "bold";
+                        textSpan.style.lineHeight = "1.3";
                         textSpan.style.display = "-webkit-box";
                         textSpan.style.setProperty("-webkit-box-orient", "vertical");
                         textSpan.style.setProperty("-webkit-line-clamp", "2");
                         textSpan.style.overflow = "hidden";
+                        textSpan.style.overflowWrap = "anywhere";
                         textSpan.style.color = "#000";
 
                         createNode.className = "XGarIO3t";
@@ -690,6 +693,9 @@
                         createNode.style.textAlign = "left";
                         createNode.style.display = "flex";
                         createNode.style.pointerEvents = "none";
+                        createNode.style.alignItems = "center";
+                        createNode.style.boxSizing = "border-box";
+                        createNode.style.lineHeight = "normal";
 
                         createNode.appendChild(iconSpan);
                         createNode.appendChild(textSpan);
