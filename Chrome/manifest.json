@@ -15,6 +15,7 @@
    "https://twitter.com/*",
    "https://x.com/*"
    ],
+      "css": ["./timeline.css"],
       "js": ["./search-options.js", "./run.js"]
     }
   ], 

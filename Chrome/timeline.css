@@ -1,0 +1,11 @@
+/* 新UIの仮想リストでは、行の高さが0だと以前の測定値が残ることがある。
+   複数ポストを含む行は、表示中のポストに必要な高さを保つ。 */
+ul > li[data-index]:has([data-xfilter-hidden="true"][data-href*="/status/"]) {
+    min-height: 1px;
+}
+
+/* ミュートした投稿だけの行は、行自体に高さが指定されていても縮める。 */
+ul > li[data-index]:has(> [data-xfilter-hidden="true"][data-href*="/status/"]:only-child) {
+    height: 1px !important;
+    min-height: 1px !important;
+}
