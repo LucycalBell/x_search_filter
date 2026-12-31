@@ -98,7 +98,7 @@ function LoadOption(){
             X_OPTION.EXCLUDE_MY_POSTS = getOptionPram(r.EXCLUDE_MY_POSTS, "", TYPE_STRING);
             X_OPTION.OPTION_CHANGE_DIALOG_HIDDEN = getOptionPram(r.OPTION_CHANGE_DIALOG_HIDDEN, false, TYPE_BOOL);
             X_OPTION.ADD_MUTE_MENU = getOptionPram(r.ADD_MUTE_MENU, true, TYPE_BOOL);
-            X_OPTION.STYLE_UPDATE_TYPE = Number(getOptionPram(r.STYLE_UPDATE_TYPE, 0, TYPE_INTEGER));
+            X_OPTION.STYLE_UPDATE_TYPE = getOptionPram(r.STYLE_UPDATE_TYPE, 0, TYPE_INTEGER);
 
             document.getElementById("mute_words").value = ArrayObjtoText(X_OPTION.BLOCK_WORDS);
             document.getElementById("mute_account_name").value = ArrayObjtoText(X_OPTION.MUTE_ACCOUNT_NAME);
@@ -153,7 +153,7 @@ function LoadOption(){
             document.getElementById("my_username").value = X_OPTION.EXCLUDE_MY_POSTS;
             document.getElementById("option_change_dialog_hidden").checked = X_OPTION.OPTION_CHANGE_DIALOG_HIDDEN;
             document.getElementById("add_mute_menu").checked = X_OPTION.ADD_MUTE_MENU;
-            document.getElementById("style_type_select").value = X_OPTION.STYLE_UPDATE_TYPE;
+            document.getElementById("style_type_select").value = getStyleTypeSelect(X_OPTION.STYLE_UPDATE_TYPE);
 
             if(X_OPTION.MANUAL_SPAM_LIST != void 0 && X_OPTION.MANUAL_SPAM_LIST != null){
                 if(0 < X_OPTION.MANUAL_SPAM_LIST.length){
@@ -779,6 +779,20 @@ function setActiveUrlList(urlList) {
         }
     }
     document.getElementById("target_url").value = targetUrlTextField.join("\n");
+}
+
+function getStyleTypeSelect(type) {
+    let styleType = Number(type);
+    switch(styleType) {
+        case 0:
+            return "0";
+        case 1:
+            return "1";
+        case 2:
+            return "2";
+        default:
+            return "0";
+    }
 }
 
 document.addEventListener('DOMContentLoaded', function() {

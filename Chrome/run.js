@@ -95,15 +95,18 @@
      * @param {*} cb 動作バージョン決定後に実行する処理
      */
     function UpdateTypeSet(cb) {
-        switch(X_OPTION.STYLE_UPDATE_TYPE) {
+        let styleUpdateType = Number(X_OPTION.STYLE_UPDATE_TYPE);
+        switch(styleUpdateType) {
             case x_update_type.default:
             case x_update_type.update_2026_12:
-                x_update_type_value = X_OPTION.STYLE_UPDATE_TYPE;
+                x_update_type_value = styleUpdateType;
+                console.log("STYLE_UPDATE_TYPE:", styleUpdateType);
                 break;
             default: {
                 const detectedType = DetectUpdateType();
                 if(detectedType == null) {
                     setTimeout(function() { UpdateTypeSet(cb); }, 100);
+                    console.log("STYLE_UPDATE_TYPE: auto detection in progress");
                     return;
                 }
                 x_update_type_value = detectedType;
