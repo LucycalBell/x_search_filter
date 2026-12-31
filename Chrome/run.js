@@ -541,6 +541,10 @@
         }
         AddExtensionMuteMenu();
         for(let i=0;i<postList.length;i++){
+            let post_parent = postList[i].parentElement;
+            if(post_parent.dataset.xsfHiddenPostId != getPostId(postList[i])) {
+                post_parent.style.visibility = "visible";
+            }
             if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(postList[i])){
                 PostBlock(postList[i]);
             } else {
@@ -1693,8 +1697,9 @@
                 block_postIdList.push(getPostId(post));
                 postBlockViewNumber++;
             }
-            // カウントから除外した場合でも非表示は実行（
+            // カウントから除外した場合でも非表示は実行
             post_parent.style.visibility = "hidden";
+            post_parent.dataset.xsfHiddenPostId = getPostId(post);
             switch(x_update_type_value) {
                 case x_update_type.update_2026_12:
                     // 投稿自体に上下の余白があるため、高さだけでは空白が残る
