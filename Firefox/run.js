@@ -541,7 +541,7 @@
                 container.dataset.xsfHiddenPostId !== String(getPostId(post))) {
                 restoreFilteredPost(container);
             }
-            if((activeUrl || isPostPageOptionActive()) && PostBlockCheck(post)){
+            if(!postHiddenStop && (activeUrl || isPostPageOptionActive()) && PostBlockCheck(post)){
                 PostBlock(post);
             } else {
                 // 同じIDでも、遅れて届いた本文で判定結果が変わることがある。
@@ -1690,9 +1690,6 @@
      * @param {*} post ポストデータ
      */
     function PostBlock(post){
-        if(postHiddenStop){
-            return;
-        }
         let post_parent = getPostParent(post, postClass_Hierarchy[1]);
         if(post_parent.style.visibility != "hidden"){
             // 既に非表示リストアップされているポストはカウントから除外
@@ -1880,18 +1877,9 @@
      * ミュートされたポストを解除します
      */
     function PostBlockRelease() {
-        let postList = getPostList();
-        for(const post of postList){
-            restoreFilteredPost(getPostParent(post, postClass_Hierarchy[1]));
-        }
+        document.querySelectorAll('[' + DATA_XFILTER_HIDDEN + '="true"]').forEach(restoreFilteredPost);
         postBlockCounterReset();
-        if(X_OPTION.BLOCK_COUNT_VIEW){
-            BlockCount();
-        }
-    }
-
-    function PostBlockRestart() {
-        hidden_posts = [];
+        BlockCount();
     }
 
     function AddLinkClickListener(post){
@@ -2331,17 +2319,16 @@
             };
             toggleBtn.addEventListener("click", function(e){
                 e.stopPropagation();
+                postHiddenStop = !postHiddenStop;
+                toggleBtn.textContent = postHiddenStop ? "一時停止中⏸" : "実行中▶";
+                toggleBtn.style.backgroundColor = postHiddenStop ? "#ff9800" : "#4CAF50";
                 if(postHiddenStop){
-                    PostBlockRestart();
-                    postHiddenStop = false;
-                    toggleBtn.textContent = "実行中▶";
-                    toggleBtn.style.backgroundColor = "#4CAF50";
-                } else {
                     PostBlockRelease();
-                    postHiddenStop = true;
-                    toggleBtn.textContent = "一時停止中⏸";
-                    toggleBtn.style.backgroundColor = "#ff9800";
+                } else {
+                    // タイムラインの次の変更を待たず、表示中のポストを再判定する。
+                    MainLoopX();
                 }
+                RenderHiddenPostList();
             }, false);
             lstArea.appendChild(toggleBtn);
             
@@ -2407,6 +2394,10 @@
             document.getElementById("x9uVvQH_lst_base").style.display = "block";
         }
         
+        RenderHiddenPostList();
+    }
+
+    function RenderHiddenPostList(){
         let listFragment = document.createDocumentFragment();
         
         let titleDiv = document.createElement('div');
