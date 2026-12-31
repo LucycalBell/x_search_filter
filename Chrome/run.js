@@ -308,6 +308,8 @@
                         safe_user_list[i] = safe_user_list[i].replace("@", "");
                     }
                 }
+                // 設定欄の空行と、描画途中で未取得のユーザー名を一致させない。
+                safe_user_list = safe_user_list.filter(checkEmpty);
             } catch(e){
                 safe_user_list = [];
             }
@@ -1732,7 +1734,8 @@
     function postWordCheck(post) {
         let postl;
         if(X_OPTION.POST_CHECK_ALL){
-            postl = getPostParent(post, postClass_Hierarchy[1]).innerText.split(/\n/);
+            const container = getPostParent(post, postClass_Hierarchy[1]);
+            postl = getFullPostText(container).split(/\n/);
         } else {
             postl = getPostText(post).split(/\n/);
             if(X_OPTION.POST_CHECK_QUOTED && isQuotedPost(post)){
@@ -2599,6 +2602,30 @@
         return r;
     }
 
+    // 非表示時のinnerTextは空になるか改行が失われる。表示中も非表示中も
+    // 同じDOMから判定し、名前・本文などの別々の行を連結しない。
+    function getFullPostText(container) {
+        const parts = [];
+        function walk(node) {
+            if(node.nodeType === Node.TEXT_NODE) {
+                parts.push(node.textContent);
+                return;
+            }
+            if(node.nodeType !== Node.ELEMENT_NODE || node.hidden ||
+               node.matches("svg, script, style")) return;
+            if(node.tagName === "BR") {
+                parts.push("\n");
+                return;
+            }
+            const block = node.matches("div, p, article, section, li");
+            if(block) parts.push("\n");
+            for(const child of node.childNodes) walk(child);
+            if(block) parts.push("\n");
+        }
+        walk(container);
+        return parts.join("").replace(/\n+/g, "\n").trim();
+    }
+
     /* ポストの本文を絵文字含めて取得 */
     function getPostText(post) {
         const t = getPostTextTag(post);
@@ -2836,13 +2863,10 @@
             default:
                 let a = getPostParent(post, postClass_Hierarchy[1]).getElementsByTagName("a");
                 for(let i=0;i<a.length;i++){
-                    if(a[i].href.split("/")[a[i].href.split("/").length-1].replace("/", "").trim() == a[i].innerText.replace("@", "")){
-                        if(dltAt){
-                            return a[i].innerText.replace("@", "");
-                        } else {
-                            return a[i].innerText;
-                        }
-
+                    // 旧UIではvisibility:hiddenの子要素からもユーザー名を取得する。
+                    const name = a[i].textContent.trim();
+                    if(name && a[i].href.split("/").pop() === name.replace("@", "")){
+                        return dltAt ? name.replace("@", "") : name;
                     }
                 }
                 return "";
@@ -2915,8 +2939,9 @@
                 let a = post.getElementsByTagName("a");
                 let postId = getPostUserName(post, true);
                 for(let i=0;i<a.length;i++){
-                    if(a[i].role == "link" && a[i].href.endsWith(postId) && a[i].innerText.trim() != ""){
-                        return a[i].innerText;
+                    if(a[i].role == "link" && a[i].href.endsWith(postId)){
+                        const name = a[i].textContent.trim();
+                        if(name) return name;
                     }
                 }
                 return "";
@@ -3564,15 +3589,7 @@
      */
     function getQuotePostText(post) {
         const quotedPost = getQuotePostElement(post);
-        if (!quotedPost) {
-            return "";
-        }
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12:
-                return getPostText(quotedPost);
-            default:
-                return getPostTextTag(quotedPost)?.innerText || "";
-        }
+        return quotedPost ? getPostText(quotedPost) : "";
     }
 
     /**
