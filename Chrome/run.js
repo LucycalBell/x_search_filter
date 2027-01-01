@@ -63,7 +63,9 @@
     let postClass_Hierarchy;
     let X_OPTION;
     let block_type;
-    let view_url = "";
+    let observedUrl = "";
+    let timelineUrl = "";
+    let timelineRoot;
     let manual_spam_list;
     let safe_user_list = [];
     let cnt_x;
@@ -254,6 +256,7 @@
             observer = null;
         }
         targetNode = null;
+        timelineRoot = null;
     }
 
     /**
@@ -306,6 +309,9 @@
         }
         if(observer == null || observer == undefined) {
             ObserverStart();
+        } else if(observedUrl !== location.href || (trend_data_enable && !hasValidTrendData())){
+            // 投稿の更新がなくても、URL変更やトレンドの期限切れを反映する。
+            MainLoopX();
         }
         setTimeout(ObserverActive, 500);
     }
@@ -496,23 +502,32 @@
         return defaultValue;
     }
     
+    // 投稿・返信やメディアを重ねて開いても、背面のタイムラインのURLで
+    // ミュート判定と集計を続ける。直リンクや監視対象の入れ替え時は引き継がない。
+    function updateTimelineUrl(){
+        observedUrl = location.href;
+        const overlay = /^\/compose(?:\/|$)/.test(location.pathname) ||
+            /^\/(?:[^/]+|i\/web)\/status(?:es)?\/\d+\/(?:photo|video)\/\d+\/?$/.test(location.pathname);
+        if(overlay && timelineRoot?.isConnected && timelineRoot === targetNode) return;
+
+        timelineRoot = targetNode;
+        if(timelineUrl !== observedUrl){
+            timelineUrl = observedUrl;
+            postBlockCounterReset();
+        }
+    }
+
     let activeUrl;
     function MainLoopX(){
+        updateTimelineUrl();
         activeUrl = FilterActiveCheck();
 
         FollowTabCheck();
 
-        if(isTrendPage() && (!trend_save_flag || trend_word_list.length < 30 || Date.now() - trend_save_datetime >= TREND_VALID_MS)){
-            SaveTrend(getTrend());
-        }
-        trend_data_enable = trend_word_list.length > 0 && Date.now() - trend_save_datetime < TREND_VALID_MS;
+        UpdateTrendState();
 
         const filterPosts = activeUrl || isPostPageOptionActive();
         const showCount = filterPosts && X_OPTION.BLOCK_COUNT_VIEW;
-        if(view_url !== location.href || (showCount && document.getElementById("x9uVvQH")?.style.display === "none")){
-            postBlockCounterReset();
-        }
-        view_url = location.href;
         fromSearchStop = X_OPTION.FROM_SEARCH_HIDDEN_STOP && isSearchPage() && isFromSearch();
 
         const postList = getPostList();
@@ -1569,6 +1584,8 @@
     
     function PostBlockCheck(post, postId){
         block_type = -1;
+        // ダイアログ内の投稿は背面のリプライ数にも含めない。
+        if(isDialog(post)) return false;
         // 自分の投稿を除外するオプションが有効で自分のポストの場合、ミュート処理をスキップ
         if(X_OPTION.EXCLUDE_MY_POSTS && X_OPTION.EXCLUDE_MY_POSTS.trim() !== ""){
             if(getPostUserName(post, true) === X_OPTION.EXCLUDE_MY_POSTS.trim().replace("@", "")){
@@ -1582,10 +1599,6 @@
         }
 
         if(fromSearchStop) return false;
-
-        if(isDialog(post)){
-            return false;
-        }
 
         if(safe_user_list.includes(getPostUserName(post, true))){
             return false;
@@ -1761,14 +1774,14 @@
                 }
             }
         }
-        if(0 < X_OPTION.TREND_WORD_BORDER_TEXT){
+        if(trend_data_enable && 0 < X_OPTION.TREND_WORD_BORDER_TEXT){
             if(X_OPTION.TREND_WORD_BORDER_TEXT <= getTrendWordCount(getPostText(post).toUpperCase())){
                 block_type = 10;
                 return true;
             }
         }
 
-        if(0 < X_OPTION.TREND_WORD_BORDER_NAME){
+        if(trend_data_enable && 0 < X_OPTION.TREND_WORD_BORDER_NAME){
             if(X_OPTION.TREND_WORD_BORDER_NAME <= getTrendWordCount(getPostAccountName(post).toUpperCase())){
                 block_type = 11;
                 return true;
@@ -2145,12 +2158,12 @@
                 1 < X_OPTION.REPLY_MULTI_COUNT_BORDER ||
                 X_OPTION.REPLY_MUTE_WORD_SETTINGS_APPLY ||
                 X_OPTION.POST_TREE_NONBLOCK
-            ) && isPostPage();
+            ) && isPostPage(timelineUrl);
     }
 
-    function isPostPage() {
+    function isPostPage(url = location.href) {
         const postPagePattern = /^https:\/\/(x|twitter)\.com\/[^\/]+\/status\/\d+/;
-        return postPagePattern.test(getLUrl());
+        return postPagePattern.test(url);
     }
 
     /* 絵文字のみの文字列でtrue */
@@ -2219,8 +2232,32 @@
         }
     }
 
+    function hasValidTrendData(){
+        const age = Date.now() - trend_save_datetime;
+        return trend_word_list.length > 0 && trend_save_datetime > 0 && age >= 0 && age < TREND_VALID_MS;
+    }
+
+    function UpdateTrendState(){
+        if(!isTrendPage()){
+            trend_save_flag = false;
+        } else if(!trend_save_flag || trend_word_list.length < 30 || !hasValidTrendData()){
+            SaveTrend(getTrend());
+        }
+
+        const valid = hasValidTrendData();
+        if(trend_data_enable && !valid){
+            // 画面外の投稿も含め、期限切れのトレンドによる記録だけを取り消す。
+            for(const [id, entry] of hiddenPosts){
+                if(entry.reason === 10 || entry.reason === 11) removeHiddenPost(id);
+            }
+        }
+        trend_data_enable = valid;
+    }
+
     function SaveTrend(trend){
         if(trend.length == 0){ return; }
+        // 同じ画面を開いたままの再判定で、変化のない一覧の有効期限を延長しない。
+        if(trend_save_flag && trend.length === trend_word_list.length && trend.every((word, i) => word === trend_word_list[i])) return;
         trend_word_list = trend;
         trend_save_datetime = Date.now();
         chrome.storage.local.set({
@@ -2831,7 +2868,7 @@
     }
     
     function getLUrl(){
-        let url = location.href;
+        let url = timelineUrl || location.href;
         if(X_OPTION.URL_XT_CONVERT){
             url = url.replace('x.com', 'twitter.com');
         }
@@ -3033,7 +3070,7 @@
 
     // 検索欄の編集でミュートが解除されないよう、新旧UIとも検索結果のURLから検索語を取得する。
     function getSearchWord() {
-        return new URL(location.href).searchParams.get("q")?.trim() || "";
+        return new URL(timelineUrl || location.href).searchParams.get("q")?.trim() || "";
     }
 
     /*
