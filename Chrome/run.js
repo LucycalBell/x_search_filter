@@ -50,7 +50,8 @@
     };
     const CLASS_LINK_ICON = "gX5c7aMKHJte";
     const CLASS_LINK_TEXT = "38vLw0IMLBxf";
-    const TREND_URL = "https://x.com/explore/tabs/trending";
+    const TREND_PATH = "/explore/tabs/trending";
+    const TREND_VALID_MS = 60 * 60 * 1000;
     const OPTION_OVERLAY_ID = "xsf_opt_overlay";
     
     let postBlockViewNumber = 0;
@@ -66,7 +67,7 @@
     let cardLink_id_count = 0;
     const pendingCardUrls = new Map();
     let trend_save_flag = false;
-    let trend_save_datetime = -1;
+    let trend_save_datetime = 0;
     let trend_word_list = [];
     let trend_data_enable = false;
     let postHiddenStop = false;
@@ -331,27 +332,15 @@
         });
     }
 
-    function TrendDataLoad(){
-        chrome.storage.local.get(["XFILTER_OPTION_TREND_SAVE"]).then((result) => {
-            let r;
-            try{
-                r = JSON.parse(result.XFILTER_OPTION_TREND_SAVE);
-            } catch(e){
-                r = [];
-            }
-            if(r == void 0 || r == null){ r = []; }
-            trend_word_list = r;
-            chrome.storage.local.get(["XFILTER_OPTION_TREND_SAVE_DATETIME"]).then((result) => {
-                let r;
-                try{
-                    r = JSON.parse(result.XFILTER_OPTION_TREND_SAVE_DATETIME);
-                } catch(e){
-                    r = 0;
-                }
-                if(r == void 0 || r == null){ r = 0; }
-                trend_save_datetime = r;
-            });
-        });
+    function TrendDataLoad(result){
+        try{
+            const saved = JSON.parse(result.XFILTER_OPTION_TREND_SAVE || "[]");
+            trend_word_list = Array.isArray(saved) ? saved : [];
+        } catch(e){
+            trend_word_list = [];
+        }
+        const savedAt = Number(result.XFILTER_OPTION_TREND_SAVE_DATETIME);
+        trend_save_datetime = Number.isFinite(savedAt) ? savedAt : 0;
     }
 
     function checkEmpty(el) {
@@ -360,7 +349,10 @@
 
     function OptionLoad_run(){
         SafeListLoad();
-        chrome.storage.local.get(["XFILTER_OPTION"]).then((result) => {
+        // 描画済みのトレンドも初回判定で保存できるよう、設定と一緒に読み込む。
+        chrome.storage.local.get([
+            "XFILTER_OPTION", "XFILTER_OPTION_TREND_SAVE", "XFILTER_OPTION_TREND_SAVE_DATETIME"
+        ]).then((result) => {
             let r;
             try{
                 r = JSON.parse(result.XFILTER_OPTION);
@@ -428,7 +420,7 @@
             X_OPTION.EXCLUDE_MY_POSTS = getOptionPram(r.EXCLUDE_MY_POSTS, "", TYPE_STRING);
             X_OPTION.OPTION_CHANGE_DIALOG_HIDDEN = getOptionPram(r.OPTION_CHANGE_DIALOG_HIDDEN, false, TYPE_BOOL);
             X_OPTION.ADD_MUTE_MENU = getOptionPram(r.ADD_MUTE_MENU, true, TYPE_BOOL);
-            TrendDataLoad();
+            TrendDataLoad(result);
 
             if(X_OPTION.MANUAL_SPAM_LIST == void 0 || X_OPTION.MANUAL_SPAM_LIST == null || X_OPTION.MANUAL_SPAM_LIST.length == 0){
                 X_OPTION.MANUAL_SPAM_LIST = [];
@@ -503,21 +495,10 @@
 
         FollowTabCheck();
 
-        if(0 < X_OPTION.TREND_WORD_BORDER_TEXT || 0 < X_OPTION.TREND_WORD_BORDER_NAME || true){
-            if((trend_word_list.length < 30 || !trend_save_flag || 1000 * 60 * 60 < (new Date().getTime() - trend_save_datetime)) && trend_save_datetime != -1){
-                if(isTrendPage()){
-                    if(isTrendPageLoadingEnd()){
-                        SaveTrend(getTrend());
-                    }
-                }
-            }
+        if(isTrendPage() && (!trend_save_flag || trend_word_list.length < 30 || Date.now() - trend_save_datetime >= TREND_VALID_MS)){
+            SaveTrend(getTrend());
         }
-
-        if((new Date().getTime() - trend_save_datetime) < 1000 * 60 * 60 && 0 < trend_word_list.length){
-            trend_data_enable = true;
-        } else {
-            trend_data_enable = false;
-        }
+        trend_data_enable = trend_word_list.length > 0 && Date.now() - trend_save_datetime < TREND_VALID_MS;
 
         if(view_url != location.href){
             postBlockCounterReset();
@@ -2096,23 +2077,8 @@
         return trend;
     }
 
-    function isTrendPageLoadingEnd(){
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12:
-                return document.querySelector(TREND_SELECTOR_2026_12) != null;
-            default:
-                let doc = document.getElementsByTagName("div");
-                for(let i=0;i<doc.length;i++){
-                    if(doc[i].dataset.testid == "trend"){
-                        return true;
-                    }
-                }
-                return false;
-        }
-    }
-
     function isTrendPage(){
-        return location.href == TREND_URL;
+        return location.pathname === TREND_PATH;
     }
 
     /* リプライ系のオプションが有効かどうか */
@@ -2196,10 +2162,12 @@
 
     function SaveTrend(trend){
         if(trend.length == 0){ return; }
-        chrome.storage.local.set({"XFILTER_OPTION_TREND_SAVE": JSON.stringify(trend)});
-        chrome.storage.local.set({"XFILTER_OPTION_TREND_SAVE_DATETIME": new Date().getTime()});
         trend_word_list = trend;
-        trend_save_datetime = new Date().getTime();
+        trend_save_datetime = Date.now();
+        chrome.storage.local.set({
+            XFILTER_OPTION_TREND_SAVE: JSON.stringify(trend),
+            XFILTER_OPTION_TREND_SAVE_DATETIME: trend_save_datetime
+        });
         trend_save_flag = true;
     }
     
@@ -2775,13 +2743,12 @@
                     return text;
                 }
 
-                const candidates = post.querySelectorAll(
-                    'div[dir="auto"][lang]'
-                );
-
-                for (const candidate of candidates) {
+                // 翻訳された引用元はlangが付かない。表示名もdir="auto"なので本文の改行用クラスで区別する。
+                const frame = post.closest(QUOTE_FRAME);
+                const selector = frame ? 'div[dir="auto"]:is([lang], .whitespace-pre-wrap)' : 'div[dir="auto"][lang]';
+                for (const candidate of post.querySelectorAll(selector)) {
                     // 本文を探している投稿と同じ引用枠に限定する。
-                    if (candidate.closest(QUOTE_FRAME) !== post.closest(QUOTE_FRAME)) {
+                    if (candidate.closest(QUOTE_FRAME) !== frame) {
                         continue;
                     }
                     return candidate;
