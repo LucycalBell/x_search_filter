@@ -146,11 +146,15 @@
 
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
-                // 投稿詳細の本文はdata-hrefのないarticleで、カードが後から描画される場合がある。
+                // 投稿詳細ではカード表示がOFFでも、本文やリンク先が後から設定されることがある。
+                const checkDetailLinks = X_OPTION.LINK_CLICK_URL_CHECK && isPostPage();
                 const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12 +
-                    (X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW ? ", article" : "");
+                    (X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW || checkDetailLinks ? ", article" : "");
                 return mutations.some(mutation => {
-                    if(mutation.attributeName === "href") return !!mutation.target.closest(CARD_SLIDE_SELECTOR);
+                    if(mutation.attributeName === "href") {
+                        return !!mutation.target.closest(CARD_SLIDE_SELECTOR) ||
+                            (checkDetailLinks && mutation.target.matches("article a[href]"));
+                    }
                     const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
                     if(target instanceof Element && target.closest(selector)){
                         return true;
@@ -559,8 +563,16 @@
                 }
             }
         }
-        if((X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW) && (activeUrl || X_OPTION.LINK_EMPHASIS_ALL)) {
-            CardLinkEmphasis();
+        if(activeUrl || X_OPTION.LINK_EMPHASIS_ALL) {
+            // 詳細画面の投稿本体はdata-hrefがなく、ミュート対象の投稿一覧には含まれない。
+            if(x_update_type_value === x_update_type.update_2026_12 && X_OPTION.LINK_CLICK_URL_CHECK && isPostPage()) {
+                for(const article of document.querySelectorAll("main article")) {
+                    if(!article.closest(POST_SELECTOR_2026_12)) AddLinkClickListener(article);
+                }
+            }
+            if(X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW) {
+                CardLinkEmphasis();
+            }
         }
     }
 
