@@ -56,8 +56,10 @@
     const TREND_VALID_MS = 60 * 60 * 1000;
     const OPTION_OVERLAY_ID = "xsf_opt_overlay";
     
-    let postBlockViewNumber = 0;
-    let hidden_posts = [];
+    // 件数と一覧は同じ投稿IDの記録から生成し、画面外に移った投稿も保持する。
+    const hiddenPosts = new Map();
+    let hiddenListDirty = false;
+    let pendingPostNumber = 0;
     let postClass_Hierarchy;
     let X_OPTION;
     let block_type;
@@ -69,6 +71,7 @@
     let cardLink_id_count = 0;
     const pendingCardUrls = new Map();
     const singleCardStates = new Map();
+    let legacyCardRetry = null;
     let trend_save_flag = false;
     let trend_save_datetime = 0;
     let trend_word_list = [];
@@ -77,7 +80,6 @@
     let fromSearchStop = false;
     let checked_IdList = [];
     let checked_UserNameList = [];
-    let block_postIdList = [];
 
     const x_update_type = {
         auto: 0,
@@ -184,9 +186,9 @@
         const trendSelector = 'div[data-testid="trend"]';
 
         for (const mutation of mutations) {
-            if (mutation.type === "attributes" && mutation.target.matches("a") &&
-                mutation.target.closest(`${CARD_SLIDE_SELECTOR}, ${cardMediaSelector}, [data-testid="${LINK_IMG_STR}"]`)) {
-                return true;
+            if (mutation.type === "attributes" && mutation.target.matches("a")) {
+                if(mutation.attributeName === "href" && mutation.target.matches('article[data-testid="tweet"] a[href*="/status/"]')) return true;
+                if(mutation.target.closest(`${CARD_SLIDE_SELECTOR}, ${cardMediaSelector}, [data-testid="${LINK_IMG_STR}"]`)) return true;
             }
             if (mutation.type === "childList") {
                 const target = mutation.target;
@@ -496,7 +498,6 @@
     
     let activeUrl;
     function MainLoopX(){
-        let postList;
         activeUrl = FilterActiveCheck();
 
         FollowTabCheck();
@@ -506,50 +507,54 @@
         }
         trend_data_enable = trend_word_list.length > 0 && Date.now() - trend_save_datetime < TREND_VALID_MS;
 
-        if(view_url != location.href){
+        const filterPosts = activeUrl || isPostPageOptionActive();
+        const showCount = filterPosts && X_OPTION.BLOCK_COUNT_VIEW;
+        if(view_url !== location.href || (showCount && document.getElementById("x9uVvQH")?.style.display === "none")){
             postBlockCounterReset();
         }
-        BlockCount();
-
-        postList = getPostList();
-
         view_url = location.href;
+        fromSearchStop = X_OPTION.FROM_SEARCH_HIDDEN_STOP && isSearchPage() && isFromSearch();
 
-        if((activeUrl || isPostPageOptionActive()) && X_OPTION.BLOCK_COUNT_VIEW){
-            if(document.getElementById("x9uVvQH") != null){
-                if(document.getElementById("x9uVvQH").style.display == "none"){
-                    postBlockCounterReset();
-                    BlockCount();
-                }
-                document.getElementById("x9uVvQH").style.display = "block";
-            }
-        } else {
-            if(document.getElementById("x9uVvQH") != null){
-                document.getElementById("x9uVvQH").style.display = "none";
-            }
-        }
+        const postList = getPostList();
         AddExtensionMuteMenu();
+        const blockedIds = new Set();
+        const releasedIds = new Set();
         for(let i=0;i<postList.length;i++){
             const post = postList[i];
             const container = getPostParent(post, postClass_Hierarchy[1]);
             if(!container) continue;
-            if(container.getAttribute(DATA_XFILTER_HIDDEN) === "true" &&
-                container.dataset.xsfHiddenPostId !== String(getPostId(post))) {
+            const previousId = container.dataset.xsfHiddenPostId;
+            const postId = getPostId(post);
+            // 旧UIでは本文より遅れて投稿IDが付く場合がある。確定時に仮の記録を置き換える。
+            if(previousId && postId && previousId !== postId){
+                if(previousId.startsWith("pending-")) releasedIds.add(previousId);
                 restoreFilteredPost(container);
             }
-            if(!postHiddenStop && (activeUrl || isPostPageOptionActive()) && PostBlockCheck(post)){
-                PostBlock(post);
+            if(!postHiddenStop && filterPosts && PostBlockCheck(post, postId)){
+                const id = postId || previousId || "pending-" + (++pendingPostNumber);
+                blockedIds.add(id);
+                PostBlock(post, container, id);
             } else {
                 // 同じIDでも、遅れて届いた本文で判定結果が変わることがある。
+                const id = postId || previousId;
+                if(hiddenPosts.has(id) && !isDialog(post)) releasedIds.add(id);
                 restoreFilteredPost(container);
                 if(activeUrl || X_OPTION.LINK_EMPHASIS_ALL){
-                    AddLinkClickListener(postList[i]);
+                    AddLinkClickListener(post);
                     if(X_OPTION.POST_TAP_NEW_TAB){
-                        postTapNewWindow(postList[i]);
+                        postTapNewWindow(post);
                     }
                 }
             }
         }
+        // 同じ投稿が複数箇所にある場合は、まだミュート中の表示があれば記録を残す。
+        for(const id of releasedIds){
+            if(!blockedIds.has(id)) removeHiddenPost(id);
+        }
+        BlockCount();
+        const counter = document.getElementById("x9uVvQH");
+        if(counter) counter.style.display = showCount ? "block" : "none";
+
         if(activeUrl || X_OPTION.LINK_EMPHASIS_ALL) {
             // 詳細画面の投稿本体はdata-hrefがなく、ミュート対象の投稿一覧には含まれない。
             if(x_update_type_value === x_update_type.update_2026_12 && X_OPTION.LINK_CLICK_URL_CHECK && isPostPage()) {
@@ -1562,7 +1567,7 @@
         }
     }
     
-    function PostBlockCheck(post){
+    function PostBlockCheck(post, postId){
         block_type = -1;
         // 自分の投稿を除外するオプションが有効で自分のポストの場合、ミュート処理をスキップ
         if(X_OPTION.EXCLUDE_MY_POSTS && X_OPTION.EXCLUDE_MY_POSTS.trim() !== ""){
@@ -1571,19 +1576,12 @@
             }
         }
 
-        if(!checked_IdList.includes(getPostId(post))){
-            checked_IdList.push(getPostId(post));
+        if(!checked_IdList.includes(postId)){
+            checked_IdList.push(postId);
             checked_UserNameList.push(getPostUserName(post, true));
         }
 
-        if(X_OPTION.FROM_SEARCH_HIDDEN_STOP) {
-            if(isSearchPage() && isFromSearch()) {
-                fromSearchStop = true;
-                return false;
-            } else {
-                fromSearchStop = false;
-            }
-        }
+        if(fromSearchStop) return false;
 
         if(isDialog(post)){
             return false;
@@ -1786,19 +1784,24 @@
         return false;
     }
     
-    /**
-     * 引数として渡されたポストをミュートします
-     * @param {*} post ポストデータ
-     */
-    function PostBlock(post){
-        let post_parent = getPostParent(post, postClass_Hierarchy[1]);
+    function removeHiddenPost(id){
+        if(hiddenPosts.delete(id)) hiddenListDirty = true;
+    }
+
+    function PostBlock(post, post_parent, id){
+        // 検索切り替えで件数をリセットしたときは、非表示のまま再利用された投稿も登録する。
+        if(!hiddenPosts.has(id)){
+            hiddenPosts.set(id, {
+                fullText: X_OPTION.POST_CHECK_ALL ? (post.innerText || getFullPostText(post)) : "",
+                reason: block_type,
+                user: getPostUserName(post, false),
+                url: getPostUrl(post),
+                name: getPostAccountName(post),
+                text: getPostText(post)
+            });
+            hiddenListDirty = true;
+        }
         if(post_parent.style.visibility != "hidden"){
-            // 既に非表示リストアップされているポストはカウントから除外
-            if(!existsInHiddenList(getPostId(post))) {
-                hidden_posts.unshift([post.innerText, block_type, getPostUserName(post, false), getPostUrl(post), getPostAccountName(post), getPostText(post)]);
-                block_postIdList.push(getPostId(post));
-                postBlockViewNumber++;
-            }
             // カウントから除外した場合でも非表示は実行
             if(!filteredPostStyles.has(post_parent)) {
                 const property = x_update_type_value === x_update_type.update_2026_12 ? "display" : "height";
@@ -1808,7 +1811,7 @@
                 ));
             }
             post_parent.style.visibility = "hidden";
-            post_parent.dataset.xsfHiddenPostId = getPostId(post);
+            post_parent.dataset.xsfHiddenPostId = id;
             switch(x_update_type_value) {
                 case x_update_type.update_2026_12:
                     // 投稿自体に上下の余白があるため、高さだけでは空白が残る
@@ -1819,9 +1822,6 @@
                     break;
             }
             post_parent.setAttribute(DATA_XFILTER_HIDDEN, "true");
-            if(X_OPTION.BLOCK_COUNT_VIEW){
-                BlockCount();
-            }
         }
     }
 
@@ -2191,9 +2191,18 @@
             if (card.dataset == null) { return null; }
             if (card.dataset.xsfSeenAt == void 0) {
                 card.dataset.xsfSeenAt = String(Date.now());
-                return null;
             }
-            if ((Date.now() - Number(card.dataset.xsfSeenAt)) < 800) {
+            const remaining = 800 - (Date.now() - Number(card.dataset.xsfSeenAt));
+            if (remaining > 0) {
+                // DOM更新がなくても動画判定を完了する。複数のカードで再確認タイマーを共有する。
+                if(legacyCardRetry === null){
+                    legacyCardRetry = setTimeout(() => {
+                        legacyCardRetry = null;
+                        if(x_update_type_value === x_update_type.default && (X_OPTION.LINK_EMPHASIS_ALL || FilterActiveCheck())){
+                            CardLinkEmphasis();
+                        }
+                    }, remaining);
+                }
                 return null;
             }
             const container = card.closest('article') || (card.parentElement && card.parentElement.parentElement) || card;
@@ -2208,11 +2217,6 @@
         } catch(e) {
             return null;
         }
-    }
-
-    /* ブロック済みポストIDに存在するか */
-    function existsInHiddenList(postId) {
-        return block_postIdList.includes(postId);
     }
 
     function SaveTrend(trend){
@@ -2274,12 +2278,11 @@
         } else {
             document.getElementById("YgE1WQLD").innerText = "";
         }
-        document.getElementById("x9uVvQH_ar").style.display = "block";
-        if(postHiddenStop || fromSearchStop) {
-            document.getElementById("x9uVvQH_num").innerText = "⏸";
-        } else {
-            document.getElementById("x9uVvQH_num").innerText = postBlockViewNumber;
-        }
+        const list = document.getElementById("x9uVvQH_lst_base");
+        const listOpen = list && list.style.display !== "none";
+        document.getElementById("x9uVvQH_ar").style.display = listOpen ? "none" : "block";
+        document.getElementById("x9uVvQH_num").innerText = postHiddenStop || fromSearchStop ? "⏸" : hiddenPosts.size;
+        if(listOpen && hiddenListDirty) RenderHiddenPostList();
     }
 
     function CountBtn_MouseDown(e) {
@@ -2417,7 +2420,6 @@
                     // タイムラインの次の変更を待たず、表示中のポストを再判定する。
                     MainLoopX();
                 }
-                RenderHiddenPostList();
             }, false);
             lstArea.appendChild(toggleBtn);
             
@@ -2487,6 +2489,7 @@
     }
 
     function RenderHiddenPostList(){
+        hiddenListDirty = false;
         let listFragment = document.createDocumentFragment();
         
         let titleDiv = document.createElement('div');
@@ -2509,82 +2512,73 @@
         postsContainer.style.margin = '0 0.2rem';
         postsContainer.style.overscrollBehavior = 'contain';
         
-        for(let i=0;i<hidden_posts.length;i++){
-            if(hidden_posts[i] != null || hidden_posts[i] != void 0){
-                /* ミュートワード一致で非表示のポストをリストに表示しない設定の場合は一覧追加処理スキップ */
-                if(X_OPTION.MUTE_WORD_LIST_HIDDEN && hidden_posts[i][1] == 0){
-                    continue;
-                }
-                let btn = document.createElement('button');
-                btn.id = 'hl_' + i;
-                btn.setAttribute('data-huserid', hidden_posts[i][2]);
-                btn.textContent = 'Safe';
-                btn.style.marginRight = '0.4em';
-                btn.style.padding = '0em 0.4em';
-                btn.style.border = 'none';
-                btn.style.borderRadius = '4px';
-                btn.style.cursor = 'pointer';
-                btn.style.fontWeight = 'bold';
-                btn.style.fontSize = '0.8em';
-                
-                if(!(safe_user_list != void 0 && safe_user_list.includes(hidden_posts[i][2].replace("@", "")))){
-                    btn.style.backgroundColor = '#4CAF50';
-                    btn.style.color = '#fff';
-                } else {
-                    btn.style.backgroundColor = '#cccccc';
-                    btn.style.color = '#666';
-                    btn.disabled = true;
-                    btn.style.cursor = 'not-allowed';
-                }
-                postsContainer.appendChild(btn);
-                
-                if(hidden_posts[i][3] != null){
-                    let bracket1 = document.createElement('span');
-                    bracket1.textContent = '[ ';
-                    postsContainer.appendChild(bracket1);
-                    
-                    let link = document.createElement('a');
-                    link.href = hidden_posts[i][3];
-                    link.target = '_blank';
-                    link.textContent = '表示';
-                    link.style.color = 'blue';
-                    link.style.textDecoration = 'underline';
-                    postsContainer.appendChild(link);
-                    
-                    let bracket2 = document.createElement('span');
-                    bracket2.textContent = ' ]';
-                    postsContainer.appendChild(bracket2);
-                }
-                
-                let contentSpan = document.createElement('span');
-                if(X_OPTION.POST_CHECK_ALL) {
-                    contentSpan.textContent = hidden_posts[i][0];
-                } else {
-                    contentSpan.textContent = '【' + hidden_posts[i][4] + ' (' + hidden_posts[i][2] + ')' + '】' + hidden_posts[i][5];
-                }
-                postsContainer.appendChild(contentSpan);
-                
-                let reasonSpan = document.createElement('span');
-                reasonSpan.textContent = '（ミュート理由：' + BLOCK_TYPE_TEXT[hidden_posts[i][1]] + '）';
-                reasonSpan.style.fontWeight = 'bold';
-                postsContainer.appendChild(reasonSpan);
-                
-                let hr = document.createElement('hr');
-                postsContainer.appendChild(hr);
+        for(const entry of Array.from(hiddenPosts.values()).reverse()){
+            /* ミュートワード一致で非表示のポストをリストに表示しない設定の場合は一覧追加処理スキップ */
+            if(X_OPTION.MUTE_WORD_LIST_HIDDEN && entry.reason == 0){
+                continue;
             }
+            let btn = document.createElement('button');
+            btn.addEventListener("click", AddSafe, false);
+            btn.setAttribute('data-huserid', entry.user);
+            btn.textContent = 'Safe';
+            btn.style.marginRight = '0.4em';
+            btn.style.padding = '0em 0.4em';
+            btn.style.border = 'none';
+            btn.style.borderRadius = '4px';
+            btn.style.cursor = 'pointer';
+            btn.style.fontWeight = 'bold';
+            btn.style.fontSize = '0.8em';
+
+            if(!(safe_user_list != void 0 && safe_user_list.includes(entry.user.replace("@", "")))){
+                btn.style.backgroundColor = '#4CAF50';
+                btn.style.color = '#fff';
+            } else {
+                btn.style.backgroundColor = '#cccccc';
+                btn.style.color = '#666';
+                btn.disabled = true;
+                btn.style.cursor = 'not-allowed';
+            }
+            postsContainer.appendChild(btn);
+
+            if(entry.url != null){
+                let bracket1 = document.createElement('span');
+                bracket1.textContent = '[ ';
+                postsContainer.appendChild(bracket1);
+
+                let link = document.createElement('a');
+                link.href = entry.url;
+                link.target = '_blank';
+                link.textContent = '表示';
+                link.style.color = 'blue';
+                link.style.textDecoration = 'underline';
+                postsContainer.appendChild(link);
+
+                let bracket2 = document.createElement('span');
+                bracket2.textContent = ' ]';
+                postsContainer.appendChild(bracket2);
+            }
+
+            let contentSpan = document.createElement('span');
+            if(X_OPTION.POST_CHECK_ALL) {
+                contentSpan.textContent = entry.fullText;
+            } else {
+                contentSpan.textContent = '【' + entry.name + ' (' + entry.user + ')' + '】' + entry.text;
+            }
+            postsContainer.appendChild(contentSpan);
+
+            let reasonSpan = document.createElement('span');
+            reasonSpan.textContent = '（ミュート理由：' + BLOCK_TYPE_TEXT[entry.reason] + '）';
+            reasonSpan.style.fontWeight = 'bold';
+            postsContainer.appendChild(reasonSpan);
+
+            let hr = document.createElement('hr');
+            postsContainer.appendChild(hr);
         }
-        
+
         mainDiv.appendChild(postsContainer);
         document.getElementById("x9uVvQH_lst").innerHTML = '';
         document.getElementById("x9uVvQH_lst").appendChild(listFragment);
         document.getElementById("x9uVvQH_ar").style.display = "none";
-        for(let i=0;i<hidden_posts.length;i++){
-            if(hidden_posts[i] != null || hidden_posts[i] != void 0){
-                if(document.getElementById("hl_" + i) && document.getElementById("hl_" + i).dataset.huserid != void 0){
-                    document.getElementById("hl_" + i).addEventListener("click", AddSafe, false);
-                }
-            }
-        }
         let lstElement = document.getElementById("x9uVvQH_lst");
         if(lstElement){
             if(lstElement.dataset.shadowListenerAdded !== "true"){
@@ -2599,12 +2593,16 @@
         let idName = ev.target.dataset.huserid;
         if(confirm("ID「" + idName + "」をセーフリストに追加しますか？（設定の「セーフユーザー」に追加されます）")){
             SafeListLoad(function(){
-                safe_user_list.push(idName.replace("@", ""));
+                const user = idName.replace("@", "");
+                safe_user_list.push(user);
                 SafeListSave(function(){
+                    // 画面外に移った同じユーザーの投稿も一覧から削除する。
+                    for(const [id, entry] of hiddenPosts){
+                        if(entry.user.replace("@", "") === user) removeHiddenPost(id);
+                    }
+                    MainLoopX();
                     alert("セーフリストに追加しました。");
                 });
-                ev.target.disabled = true;
-                HiddenPostList();
             });
         }
     }
@@ -4434,11 +4432,10 @@
     }
 
     function postBlockCounterReset() {
-        postBlockViewNumber = 0;
-        hidden_posts = [];
+        hiddenPosts.clear();
+        hiddenListDirty = true;
         checked_IdList = [];
         checked_UserNameList = [];
-        block_postIdList = [];
     }
 
     /* 検索用に変換 */
