@@ -69,8 +69,6 @@
     let trend_save_datetime = -1;
     let trend_word_list = [];
     let trend_data_enable = false;
-    let followingTabClick = false;
-    let sortMenuLatestClick = false;
     let postHiddenStop = false;
     let fromSearchStop = false;
     let checked_IdList = [];
@@ -3717,50 +3715,22 @@
         }, true);
     }
 
-    /**
-     * ホーム画面でフォロータブをクリックします
-     * @param {*} retryCount リトライ回数
-     */
-    function FollowingTabClick(retryCount = 0) {
-        if(followingTabClick) { return; }
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12: {
-                const followingTab = getFollowingTab2026_12();
-                if (!followingTab) {
-                    if (retryCount < 10) {
-                        retryCount++;
-                        setTimeout(function() { FollowingTabClick(retryCount); }, 100);
-                    }
-                    return false;
-                }
-                followingTabClick = true;
-                if (followingTab.getAttribute('aria-selected') !== 'true') {
-                    followingTab.click();
-                }
-                SortLatestClick();
-                return;
-            }
-            default:
-                return checkLegacyHome();
-        }
-    }
-
-    // 旧UI。投稿ツールバーのボタンは候補に含めない。
-    function legacyVisible(element) {
+    function isHomeControlVisible(element) {
         return element.isConnected && element.getClientRects().length > 0 &&
             getComputedStyle(element).visibility === "visible" &&
             !element.closest('[aria-hidden="true"], [hidden], [inert]');
     }
 
+    // 旧UI。投稿ツールバーのボタンは候補に含めない。
     function getFollowingTabDefault() {
         const lists = [];
         for(const list of document.querySelectorAll('[role="tablist"]')) {
-            if(!legacyVisible(list) || list.closest('article, [role="dialog"], [role="toolbar"], [data-testid="toolBar"]')) continue;
+            if(!isHomeControlVisible(list) || list.closest('article, [role="dialog"], [role="toolbar"], [data-testid="toolBar"]')) continue;
             const snap = list.matches('[data-testid="ScrollSnap-List"]');
             if(!snap && !list.closest('main, header, [role="main"], [data-testid="primaryColumn"]')) continue;
             // モバイルでは primaryColumn の外や別の階層にタブが置かれる場合もある。
             const tabs = Array.from(list.querySelectorAll('[role="tab"][aria-selected]'))
-                .filter(tab => tab.closest('[role="tablist"]') === list && legacyVisible(tab));
+                .filter(tab => tab.closest('[role="tablist"]') === list && isHomeControlVisible(tab));
             if(tabs.length < 2 || tabs.filter(t => t.getAttribute("aria-selected") === "true").length !== 1) continue;
             if(tabs[1].matches('[aria-disabled="true"], [disabled]')) continue;
             lists.push({ snap, tab: tabs[1] });
@@ -3773,7 +3743,7 @@
     // モバイルではメニューがダイアログ内に入ることがある。入れ子は一つとして扱う。
     function legacySortSurfaces() {
         const selector = '[role="menu"], [role="dialog"], [data-testid="sheetDialog"], [aria-modal="true"]';
-        const visible = Array.from(document.querySelectorAll(selector)).filter(legacyVisible);
+        const visible = Array.from(document.querySelectorAll(selector)).filter(isHomeControlVisible);
         return visible.filter(node => !visible.some(other => other !== node && other.contains(node)));
     }
 
@@ -3786,7 +3756,7 @@
             !menu.querySelector('[data-testid="sheetCancel"], [role="menu"], [data-testid="sheetDialog"]')) return null;
         const actions = '[role="menuitem"], [role="menuitemradio"], [role="radio"], button, [role="button"]';
         const rows = Array.from(menu.querySelectorAll(actions)).filter(row =>
-            legacyVisible(row) && !row.querySelector(actions) &&
+            isHomeControlVisible(row) && !row.querySelector(actions) &&
             !row.matches('[data-testid="sheetCancel"], [data-testid="confirmationSheetCancel"]')
         );
         if(rows.length < 2 || rows.length > 3) return null;
@@ -3812,7 +3782,7 @@
 
     function getLegacyDropdownItems(menu) {
         const dropdowns = menu.querySelectorAll('[data-testid="Dropdown"]');
-        if(dropdowns.length !== 1 || !legacyVisible(dropdowns[0])) return null;
+        if(dropdowns.length !== 1 || !isHomeControlVisible(dropdowns[0])) return null;
         const dropdown = dropdowns[0];
         const items = dropdown.querySelectorAll(':scope > [role="menuitem"]');
         if(dropdown.children.length !== 3 || dropdown.firstElementChild.hasAttribute("role") ||
@@ -3820,7 +3790,7 @@
 
         // 見出し + 人気 + 最新。それぞれ本文とチェック用の領域がある。
         for(const item of items) {
-            if(!legacyVisible(item) || item.children.length !== 2 ||
+            if(!isHomeControlVisible(item) || item.children.length !== 2 ||
                 item.firstElementChild.tagName !== "DIV" || item.lastElementChild.tagName !== "DIV" ||
                 item.matches('[aria-disabled="true"], a, [disabled]') ||
                 item.querySelector('a, button, [role="menu"], [role="menuitem"]')) return null;
@@ -3829,36 +3799,44 @@
         return { latest: items[1], selected: checked.length === 1 ? checked[0] : null };
     }
 
-    let legacyWatchStarted = false;
-    let legacyHomeActive = false;
-    let legacyHomeInitialized = false;
-    let legacyVisit = 0;
-    const isLegacyHome = () => x_update_type_value === x_update_type.default &&
-        X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB && /^\/home\/?$/.test(location.pathname);
+    let homeWatchStarted = false;
+    let homeUI = null;
+    let homeInitialized = false;
+    let homeVisit = 0;
+    const isHomeTimeline = () => X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB && /^\/home\/?$/.test(location.pathname);
 
-    // ホームを離れた時点で進行中の処理は止める。ポスト閲覧中は初期設定済みのままにする。
-    function checkLegacyHome() {
-        const home = !!isLegacyHome();
-        if(!home) {
-            if(legacyHomeActive) {
-                legacyHomeActive = false;
-                ++legacyVisit;
+    function FollowTabCheck() {
+        if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB) return;
+        if(!homeWatchStarted) {
+            homeWatchStarted = true;
+            window.addEventListener("popstate", checkHome);
+            window.addEventListener("pageshow", checkHome);
+            window.navigation?.addEventListener("currententrychange", checkHome);
+            // Navigation API が使えない環境でもURLだけは定期確認する。
+            setInterval(checkHome, 500);
+        }
+        checkHome();
+    }
+
+    // 新旧UIでホームへの遷移を共通管理し、ポストから戻ったときは手動選択を維持する。
+    function checkHome() {
+        if(!isHomeTimeline()) {
+            if(homeUI !== null) {
+                homeUI = null;
+                ++homeVisit;
             }
-            // /user/status/123、/i/web/status/123、画像・動画・引用一覧等も含む。
-            // ポストから別画面に移った場合も判定するため、非ホーム間の遷移も確認する。
             if(!/\/(?:status|statuses)\/\d+(?:\/|$)/.test(location.pathname)) {
-                legacyHomeInitialized = false;
+                homeInitialized = false;
             }
             return;
         }
-
-        if(legacyHomeActive) return;
-        legacyHomeActive = true;
-        if(legacyHomeInitialized) return;
-
-        // 非同期の待機中に手動操作された場合も、戻ったときに上書きしない。
-        legacyHomeInitialized = true;
-        selectLegacyFollowing(++legacyVisit);
+        if(homeUI === x_update_type_value) return;
+        // 初期描画後にUIの自動判定が変わった場合は、正しいUIでやり直す。
+        const resume = homeUI === null && homeInitialized;
+        homeUI = x_update_type_value;
+        if(resume) return;
+        homeInitialized = true;
+        selectHomeFollowing(++homeVisit, homeUI);
     }
 
     // 自動で開く旧UIの並べ替えメニューだけを一時的に描画範囲外にする。
@@ -3930,7 +3908,7 @@
         return stop;
     }
 
-    async function selectLegacyFollowing(visit) {
+    async function selectHomeFollowing(visit, ui) {
         let cancelled = false;
         let unmask = null;
         const cancel = event => {
@@ -3940,10 +3918,14 @@
         };
         const interrupt = ["pointerdown", "touchstart", "keydown", "pagehide"];
         for(const type of interrupt) window.addEventListener(type, cancel, true);
-        const active = () => !cancelled && visit === legacyVisit && isLegacyHome();
+        const active = () => !cancelled && visit === homeVisit && ui === x_update_type_value && isHomeTimeline();
         const menus = legacySortSurfaces;
         const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
         try {
+            if(ui === x_update_type.update_2026_12) {
+                await selectModernFollowing(active, delay);
+                return;
+            }
             // タブの再描画中にクリックが既に並べ替えを開いた場合も同じ処理で引き取る。
             let requested = null;
             const latestEnabled = X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT;
@@ -4044,7 +4026,7 @@
                 return;
             }
             const menu = current;
-            const stillOpen = () => active() && legacyVisible(menu) &&
+            const stillOpen = () => active() && isHomeControlVisible(menu) &&
                 menus().length === 1 && menus()[0] === menu && getLegacySortItems(menu);
             const target = menu.contains(document.activeElement) ? document.activeElement : menu;
             target.dispatchEvent(new KeyboardEvent("keydown", {
@@ -4057,7 +4039,7 @@
                 closeTab.click();
             } else {
                 const cancelButton = menu.querySelector('[data-testid="sheetCancel"]');
-                if(cancelButton && legacyVisible(cancelButton)) cancelButton.click();
+                if(cancelButton && isHomeControlVisible(cancelButton)) cancelButton.click();
             }
             if(unmask) await delay(150);
         } finally {
@@ -4066,86 +4048,79 @@
         }
     }
 
-    function FollowTabCheck() {
-        if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB) return;
-        if(x_update_type_value === x_update_type.default) {
-            if(!legacyWatchStarted) {
-                legacyWatchStarted = true;
-                window.addEventListener("popstate", checkLegacyHome);
-                window.addEventListener("pageshow", checkLegacyHome);
-                window.navigation?.addEventListener("currententrychange", checkLegacyHome);
-                // Navigation API が使えない環境でもURLだけは定期確認する。
-                setInterval(checkLegacyHome, 500);
-            }
-            checkLegacyHome();
-            return;
-        }
-        if(location.href.startsWith("https://x.com/home")) {
-            setTimeout(FollowingTabClick, 100);
-        }
-    }
-
-    /**
-     * ホーム画面の「フォロー中」タブを取得します（新レイアウトのみで使用）
-     * @returns 「フォロー中」タブの要素、存在しない場合null
-     */
     function getFollowingTab2026_12() {
-        return document.querySelector('[role="tab"][data-pinned-timeline="following"]') ||
-            document.querySelector('main [role="tablist"]')?.querySelectorAll('[role="tab"]')[1] || null;
+        const tabs = Array.from(document.querySelectorAll('[role="tab"][aria-selected]')).filter(tab =>
+            !tab.closest('article, [role="dialog"], [role="toolbar"], [aria-disabled="true"], [disabled]') &&
+            isHomeControlVisible(tab)
+        );
+        const pinned = tabs.filter(tab => tab.dataset.pinnedTimeline === "following");
+        if(pinned.length) return pinned.length === 1 ? pinned[0] : null;
+
+        // 画面遷移中は別ページのタブ列が残るため、単純に2番目のタブを押さない。
+        const candidates = tabs.filter(tab => {
+            const list = tab.closest('[role="tablist"]');
+            if(!list?.closest('main, header') || tab.dataset.pinnedTimeline === "for-you") return false;
+            return (tab.matches('[aria-haspopup="menu"]') && list.querySelector('[data-pinned-timeline="for-you"]')) ||
+                /^(フォロー中|Following)(?:\s*\1)?$/i.test(tab.ariaLabel?.trim() || tab.innerText.trim());
+        });
+        return candidates.length === 1 ? candidates[0] : null;
     }
 
-    /* ソートメニューの最新項目選択一連処理 */
-    function SortLatestClick(retryCount = 0) {
-        if(!X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT) { return; }
-        if(sortMenuLatestClick) { return; }
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12: {
-                // 選択中の「フォロー中」タブ自体が並び替えメニューを開くボタンになっているため、選択されるまで待つ
-                const sortButton = getFollowingTab2026_12();
-                if (!sortButton || sortButton.getAttribute('aria-selected') !== 'true' || sortButton.getAttribute('aria-haspopup') !== 'menu') {
-                    if (retryCount < 30) {
-                        retryCount++;
-                        setTimeout(function() { SortLatestClick(retryCount); }, 15);
-                    }
-                    return;
-                }
-                if (sortButton.getAttribute('aria-expanded') !== 'true') {
-                    sortButton.click();
-                }
-                setTimeout(function() { SelectLatestMenuItem(0);}, 15);
+    async function selectModernFollowing(active, delay) {
+        let previous = null;
+        let selectedSince = null;
+        let clicks = 0;
+        let retryAfter = 0;
+        const latest = X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB_LATEST_SELECT;
+        // 初期HTMLのボタンは、X側がクリックを受け付ける前に表示されることがある。
+        // 再描画後も同じタブが選択状態を維持していることを確認してから完了する。
+        for(let i = 0; i < 100; i++) {
+            await delay(100);
+            if(!active()) return;
+            const tab = getFollowingTab2026_12();
+            if(!tab || tab !== previous) {
+                previous = tab;
+                selectedSince = null;
+                continue;
+            }
+            if(tab.getAttribute("aria-expanded") === "true") return;
+            if(tab.getAttribute("aria-selected") === "true") {
+                selectedSince ??= i;
+                if(i - selectedSince < 5) continue;
+                if(!latest) return;
+                if(!tab.id || !tab.matches('[aria-haspopup="menu"]')) continue;
+                tab.click();
+                await selectModernLatest(tab, active, delay);
                 return;
             }
-            default:
-                return;
+            selectedSince = null;
+            if(tab.getAttribute("aria-selected") === "false" && clicks < 4 && i >= retryAfter) {
+                tab.click();
+                clicks++;
+                // 反映待ちの二重クリックで並べ替えを開かないよう、再試行の間隔を広げる。
+                retryAfter = i + 6 * clicks;
+            }
         }
     }
 
-    /* ソートメニューの最新項目選択 */
-    function SelectLatestMenuItem(retryCount = 0) {
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12: {
-                const followingTab = getFollowingTab2026_12();
-                const menu = followingTab?.id ? document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(followingTab.id) + '"]') : null;
-                const menuItems = menu ? menu.querySelectorAll('[role="menuitemradio"], [role="menuitem"]') : [];
-                if (menuItems.length === 0) {
-                    if (retryCount < 30) {
-                        retryCount++;
-                        setTimeout(function() { SelectLatestMenuItem(retryCount); }, 15);
-                    }
-                    return;
-                }
-                if (menuItems.length < 2) { return false; }
-                const latestMenuItem = menuItems[0];
-                sortMenuLatestClick = true;
-                if (latestMenuItem.getAttribute('aria-checked') === 'true') {
-                    menu.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true }));
-                    return;
-                }
-                latestMenuItem.click();
-                return;
+    async function selectModernLatest(opener, active, delay) {
+        for(let i = 0; i < 40; i++) {
+            await delay(50);
+            if(!active()) return;
+            // メニュー表示中に背面のタブがaria-hiddenになる場合がある。
+            const tab = opener.isConnected ? opener : getFollowingTab2026_12();
+            if(!tab?.id || tab.getAttribute("aria-selected") !== "true") continue;
+            const menu = document.querySelector('[role="menu"][aria-labelledby~="' + CSS.escape(tab.id) + '"]');
+            if(!menu || !isHomeControlVisible(menu)) continue;
+            const items = menu.querySelectorAll('[role="menuitemradio"], [role="menuitem"]');
+            if(items.length !== 2 || !isHomeControlVisible(items[0])) continue;
+            // 新UIの並びは「最新」「人気」。すでに最新なら選び直さず閉じる。
+            if(items[0].getAttribute("aria-checked") === "true") {
+                menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", keyCode: 27, bubbles: true }));
+            } else {
+                items[0].click();
             }
-            default:
-                return;
+            return;
         }
     }
 

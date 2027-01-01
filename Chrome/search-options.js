@@ -25,20 +25,22 @@ function InitSearchOptions() {
     }
 
     // 引用句、括弧内、ORの両辺は残し、否定形は件数の上限だけを扱う。
-    function operators(query) {
+    function operators(query, includeOther = false) {
         const result = [];
         let depth = 0;
         for (const {0: token, index} of query.matchAll(/"(?:\\.|[^"\\])*("|$)|[()]|[^\s"()]+/g)) {
             if (token === "(") depth++;
             if (token === ")") depth = Math.max(0, depth - 1);
             if (depth || (index && !/\s/.test(query[index - 1]))) continue;
-            const match = /^(within_time|lang|since|until):([\w-]+)$/i.exec(token)
-                || /^(-?min_(?:faves|retweets)):(\d+)$/i.exec(token);
+            // タグを復元するときは from: や filter: など、パネルで編集しない条件も残す。
+            const match = includeOther ? /^(-?[a-z_]+):(?!\/\/)(.+)$/i.exec(token)
+                : /^(within_time|lang|since|until):([\w-]+)$/i.exec(token)
+                    || /^(-?min_(?:faves|retweets)):(\d+)$/i.exec(token);
             const end = index + token.length;
             if (!match || (end < query.length && !/\s/.test(query[end]))) continue;
-            if (/^(since|until)$/i.test(match[1]) && !/^\d{4}-\d{2}-\d{2}$/.test(match[2])) continue;
+            if (!includeOther && /^(since|until)$/i.test(match[1]) && !/^\d{4}-\d{2}-\d{2}$/.test(match[2])) continue;
             if (/(?:^|\s)OR\s+$/.test(query.slice(0, index)) || /^\s+OR(?:\s|$)/.test(query.slice(end))) continue;
-            result.push({key: match[1].toLowerCase(), value: match[2].toLowerCase(), index, end});
+            result.push({key: match[1].toLowerCase(), value: match[2].toLowerCase(), index, end, token});
         }
         return result;
     }
@@ -170,6 +172,7 @@ function InitSearchOptions() {
         const counts = add(content, "div");
         counts.className = "row";
         const filters = [countFilter("いいね数", "min_faves"), countFilter("RP数", "min_retweets")];
+        const tagNotice = add(content, "div");
 
         function countFilter(title, key) {
             const group = add(counts, "div");
@@ -224,8 +227,66 @@ function InitSearchOptions() {
             return custom.hidden || (startDate.validity.valid && endDate.validity.valid);
         }
 
+        // 新UIは条件をタグに移し、input にはキーワードだけを残す。
+        // 表示名は翻訳されるため、元のクエリに並ぶ演算子とタグを順に対応付ける。
+        const tagSelector = '[data-slot="xds-tag"]';
+        const tagTokens = new Map();
+        let sourceQuery;
+        let typedTokens = [];
+        function rememberInput() {
+            // 次の文字を入力するまでにXがタグに変換した条件を記録する。
+            if (typedTokens.length && row.querySelector(tagSelector)) readQuery();
+            typedTokens = input.value.includes(":") ? operators(input.value, true).map(op => op.token) : [];
+        }
+        function readQuery() {
+            const tags = Array.from(row.querySelectorAll(tagSelector), tag => tag.textContent);
+            const source = location.pathname === "/search" ? new URLSearchParams(location.search).get("q") || "" : "";
+            if (source !== sourceQuery) {
+                sourceQuery = source;
+                tagTokens.clear();
+                typedTokens = [];
+            }
+            tagNotice.hidden = !tags.length;
+            tagNotice.textContent = "タグ付きの検索欄では「検索」を押すと変更が反映されます。";
+            if (!tags.length) {
+                tagTokens.clear();
+                return input.value;
+            }
+
+            // 未確定の検索語や手入力の条件は常に現在の入力欄を優先する。
+            const sourceOps = operators(source, true);
+            const visible = new Set(operators(input.value, true).map(op => op.token));
+            const missing = tags.filter(tag => !tagTokens.has(tag));
+            if (missing.length) {
+                const known = new Set([...visible, ...tagTokens.values()]);
+                for (const candidates of [typedTokens, sourceOps.map(op => op.token)]) {
+                    const tokens = candidates.filter(token => !known.has(token));
+                    if (tokens.length !== missing.length) continue;
+                    missing.forEach((tag, i) => tagTokens.set(tag, tokens[i]));
+                    break;
+                }
+                if (missing.some(tag => !tagTokens.has(tag))) {
+                    tagNotice.textContent = "読み取れないタグがあります。すべての条件を反映するには、先にXの検索欄で検索してください。";
+                }
+            }
+            // X側で削除されたタグや、編集前のキーワードは復活させない。
+            const conditions = tags.map(tag => tagTokens.get(tag)).filter(token => token && !visible.has(token));
+            // そのまま再検索する場合はキーワードと条件の元の並びを保つ。
+            const original = sourceOps.filter(op => conditions.includes(op.token));
+            if (conditions.length && original.length === conditions.length) {
+                let rest = source;
+                for (const {index, end} of original.reverse()) rest = rest.slice(0, index) + rest.slice(end);
+                if (rest.trim() === input.value.trim()) return source;
+            }
+            return [...conditions, input.value].join(" ").trim();
+        }
+        readQuery();
+        input.addEventListener("input", rememberInput, true);
+
+        let query;
         function refresh() {
-            const current = Object.fromEntries(operators(input.value).map(op => [op.key, op.value]));
+            query = readQuery();
+            const current = Object.fromEntries(operators(query).map(op => [op.key, op.value]));
             startDate.value = current.since || "";
             endDate.value = shiftDate(current.until, -1);
             restoreSelection(period, startDate.value || endDate.value ? "custom" : current.within_time || "");
@@ -233,17 +294,23 @@ function InitSearchOptions() {
             validateDates();
             restoreSelection(language, current.lang || "");
             for (const filter of filters) filter.restore(current);
-            search.disabled = !input.value.trim();
+            search.disabled = !query.trim();
         }
 
         // Reactの管理する検索欄に、フォーカスを移さずに変更を通知する。
         function apply(changes) {
-            const next = updateQuery(input.value, changes);
-            if (next === input.value) return;
+            const next = updateQuery(query, changes);
+            if (next === query) return;
+            query = next;
+            search.disabled = !next;
+            // タグを残したまま全文を書き戻すと条件が二重になるため、検索時にまとめて反映。
+            if (row.querySelector(tagSelector)) {
+                tagNotice.hidden = false;
+                return;
+            }
             const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
             setter.call(input, next);
             input.dispatchEvent(new Event("input", {bubbles: true, composed: true}));
-            search.disabled = !next;
         }
         function changePeriod() {
             custom.hidden = period.value !== "custom";
@@ -263,7 +330,7 @@ function InitSearchOptions() {
             if (!custom.hidden && (!startDate.reportValidity() || !endDate.reportValidity())) return;
             if (filters.some(filter => !filter.number.reportValidity())) return;
             const url = new URL("/search", location.origin);
-            url.searchParams.set("q", input.value.trim());
+            url.searchParams.set("q", query.trim());
             url.searchParams.set("src", "typed_query");
             if (location.pathname === "/search") {
                 const params = new URLSearchParams(location.search);
@@ -309,7 +376,12 @@ function InitSearchOptions() {
         });
         document.body.append(panel);
         row.append(host);
-        return {host, panel, position};
+        function dispose() {
+            input.removeEventListener("input", rememberInput, true);
+            panel.remove();
+            host.remove();
+        }
+        return {host, panel, position, dispose};
     }
 
     const mounted = new Map();
@@ -321,10 +393,9 @@ function InitSearchOptions() {
 
     // 新旧の検索フォームを判別し、SPA遷移や再描画で差し替わった場合は付け直す。
     function sync() {
-        for (const [input, {host, panel}] of mounted) {
+        for (const [input, {host, panel, dispose}] of mounted) {
             if (!host.isConnected || !panel.isConnected || host.parentElement !== input.closest(rowSelector)) {
-                panel.remove();
-                host.remove();
+                dispose();
                 mounted.delete(input);
             }
         }
