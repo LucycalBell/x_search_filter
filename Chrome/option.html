@@ -690,7 +690,7 @@ input[type="number"]{
 
             <div class="option_block collapsed">
                 <div class="option-title">検索専用オプション</div>
-                <div class="font_red">※本カテゴリは検索ページでのみ機能します（それ以外の画面では機能しません）</div>
+                <div class="font_red">※本カテゴリのミュート設定は検索ページでのみ機能します</div>
                 <div class="switch_box zero-bottom-margin">
                     <label class="switch-container">
                         <input type="checkbox" id="search_notmatch_block">
@@ -744,12 +744,23 @@ input[type="number"]{
                     </label>
                 </div>
 
-                <div class="switch_box zero-bottom-margin">
+                <div class="switch_box">
                     <label class="switch-container">
                         <input type="checkbox" id="from_search_hidden_stop">
                         <span class="slider"></span>
                         <div class="switch-text">
                             <span class="switch-label">「from:」検索を実行している場合ミュート機能を一時停止する</span>
+                        </div>
+                    </label>
+                </div>
+
+                <div class="switch_box zero-bottom-margin">
+                    <label class="switch-container">
+                        <input type="checkbox" id="search_options_enabled">
+                        <span class="slider"></span>
+                        <div class="switch-text">
+                            <span class="switch-label">検索欄の右端に検索オプション（▼）を表示する</span>
+                            <span class="switch_sub_text">ホームなどの検索欄で、期間・言語・いいね数・RP数を指定した検索が出来ます</span>
                         </div>
                     </label>
                 </div>

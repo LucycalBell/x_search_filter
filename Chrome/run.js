@@ -404,6 +404,7 @@
             X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB = getOptionPram(r.DEFAULT_SELECTED_FOLLOW_TAB, false, TYPE_BOOL);
             X_OPTION.LINK_CLICK_URL_CHECK = getOptionPram(r.LINK_CLICK_URL_CHECK, false, TYPE_BOOL);
             X_OPTION.FROM_SEARCH_HIDDEN_STOP = getOptionPram(r.FROM_SEARCH_HIDDEN_STOP, true, TYPE_BOOL);
+            X_OPTION.SEARCH_OPTIONS_ENABLED = getOptionPram(r.SEARCH_OPTIONS_ENABLED, true, TYPE_BOOL);
             X_OPTION.REPLY_VERIFIED_HDN = getOptionPram(r.REPLY_VERIFIED_HDN, false, TYPE_BOOL);
             X_OPTION.REPLY_EMOJI_ONLY_HDN = getOptionPram(r.REPLY_EMOJI_ONLY_HDN, false, TYPE_BOOL);
             X_OPTION.REPLY_NO_TEXT_HDN = getOptionPram(r.REPLY_NO_TEXT_HDN, false, TYPE_BOOL);
@@ -467,6 +468,9 @@
                 });
                 FollowTabCheck();
             });
+            if(X_OPTION.SEARCH_OPTIONS_ENABLED && typeof InitSearchOptions === "function"){
+                InitSearchOptions();
+            }
         });
     }
 

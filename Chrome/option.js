@@ -78,6 +78,7 @@ function LoadOption(){
             X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB = getOptionPram(r.DEFAULT_SELECTED_FOLLOW_TAB, false, TYPE_BOOL);
             X_OPTION.LINK_CLICK_URL_CHECK = getOptionPram(r.LINK_CLICK_URL_CHECK, false, TYPE_BOOL);
             X_OPTION.FROM_SEARCH_HIDDEN_STOP = getOptionPram(r.FROM_SEARCH_HIDDEN_STOP, true, TYPE_BOOL);
+            X_OPTION.SEARCH_OPTIONS_ENABLED = getOptionPram(r.SEARCH_OPTIONS_ENABLED, true, TYPE_BOOL);
             X_OPTION.REPLY_VERIFIED_HDN = getOptionPram(r.REPLY_VERIFIED_HDN, false, TYPE_BOOL);
             X_OPTION.REPLY_EMOJI_ONLY_HDN = getOptionPram(r.REPLY_EMOJI_ONLY_HDN, false, TYPE_BOOL);
             X_OPTION.REPLY_NO_TEXT_HDN = getOptionPram(r.REPLY_NO_TEXT_HDN, false, TYPE_BOOL);
@@ -136,6 +137,7 @@ function LoadOption(){
             document.getElementById("default_selected_follow_tab").checked = X_OPTION.DEFAULT_SELECTED_FOLLOW_TAB;
             document.getElementById("link_click_url_check").checked = X_OPTION.LINK_CLICK_URL_CHECK;
             document.getElementById("from_search_hidden_stop").checked = X_OPTION.FROM_SEARCH_HIDDEN_STOP;
+            document.getElementById("search_options_enabled").checked = X_OPTION.SEARCH_OPTIONS_ENABLED;
             document.getElementById("reply_verified_hdn").checked = X_OPTION.REPLY_VERIFIED_HDN;
             document.getElementById("reply_emoji_only_hdn").checked = X_OPTION.REPLY_EMOJI_ONLY_HDN;
             document.getElementById("reply_no_text_hdn").checked = X_OPTION.REPLY_NO_TEXT_HDN;
@@ -301,6 +303,7 @@ function OptionSave(){
     SAVE_OBJ.DEFAULT_SELECTED_FOLLOW_TAB = document.getElementById("default_selected_follow_tab").checked;
     SAVE_OBJ.LINK_CLICK_URL_CHECK = document.getElementById("link_click_url_check").checked;
     SAVE_OBJ.FROM_SEARCH_HIDDEN_STOP = document.getElementById("from_search_hidden_stop").checked;
+    SAVE_OBJ.SEARCH_OPTIONS_ENABLED = document.getElementById("search_options_enabled").checked;
     SAVE_OBJ.REPLY_VERIFIED_HDN = document.getElementById("reply_verified_hdn").checked;
     SAVE_OBJ.REPLY_EMOJI_ONLY_HDN = document.getElementById("reply_emoji_only_hdn").checked;
     SAVE_OBJ.REPLY_NO_TEXT_HDN = document.getElementById("reply_no_text_hdn").checked;
@@ -542,6 +545,7 @@ function EventSet(){
     document.getElementById("default_selected_follow_tab").addEventListener("change", OptionSave, false);
     document.getElementById("link_click_url_check").addEventListener("change", OptionSave, false);
     document.getElementById("from_search_hidden_stop").addEventListener("change", OptionSave, false);
+    document.getElementById("search_options_enabled").addEventListener("change", OptionSave, false);
     document.getElementById("reply_verified_hdn").addEventListener("change", OptionSave, false);
     document.getElementById("reply_emoji_only_hdn").addEventListener("change", OptionSave, false);
     document.getElementById("reply_no_text_hdn").addEventListener("change", OptionSave, false);

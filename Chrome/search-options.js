@@ -1,4 +1,4 @@
-(() => {
+function InitSearchOptions() {
     if (!("showPopover" in HTMLElement.prototype)) return;
 
     const inputSelector = 'input[data-testid="SearchBox_Search_Input"], form[role="search"] input[role="combobox"][enterkeyhint="search"]';
@@ -350,4 +350,4 @@
     });
     observer.observe(document.body, {childList: true, subtree: true});
     sync();
-})();
+}
