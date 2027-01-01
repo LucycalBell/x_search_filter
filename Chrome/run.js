@@ -11,6 +11,8 @@
     const TWEET_DATA = "tweet";
     const TWEET_TEXT = "tweetText";
     const LINK_IMG_STR = "card.layoutLarge.media";
+    const CARD_SCOPE_2026_12 = ':is(article, [id$="-attachments"])';
+    const CARD_LINK_ATTRIBUTES = ["href", "title", "aria-label"];
     const CARD_SLIDE_SELECTOR = '[data-card-slide="true"], [data-testid^="Carousel-slideClickCaptureWrapper-"]';
     const LINK_NO_IMG_STR = "card.wrapper";
     const DATA_XFILTER_HIDDEN = "data-xfilter-hidden";
@@ -66,6 +68,7 @@
     let cnt_y;
     let cardLink_id_count = 0;
     const pendingCardUrls = new Map();
+    const singleCardStates = new Map();
     let trend_save_flag = false;
     let trend_save_datetime = 0;
     let trend_word_list = [];
@@ -149,12 +152,12 @@
             case x_update_type.update_2026_12: {
                 // 投稿詳細ではカード表示がOFFでも、本文やリンク先が後から設定されることがある。
                 const checkDetailLinks = X_OPTION.LINK_CLICK_URL_CHECK && isPostPage();
+                const watchCards = X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW || checkDetailLinks;
                 const selector = POST_SELECTOR_2026_12 + ", " + TREND_SELECTOR_2026_12 +
-                    (X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW || checkDetailLinks ? ", article" : "");
+                    (watchCards ? ", " + CARD_SCOPE_2026_12 : "");
                 return mutations.some(mutation => {
-                    if(mutation.attributeName === "href") {
-                        return !!mutation.target.closest(CARD_SLIDE_SELECTOR) ||
-                            (checkDetailLinks && mutation.target.matches("article a[href]"));
+                    if(CARD_LINK_ATTRIBUTES.includes(mutation.attributeName)){
+                        return watchCards && mutation.target.matches("a") && !!mutation.target.closest(CARD_SCOPE_2026_12);
                     }
                     const target = mutation.type === "characterData" ? mutation.target.parentElement : mutation.target;
                     if(target instanceof Element && target.closest(selector)){
@@ -181,7 +184,10 @@
         const trendSelector = 'div[data-testid="trend"]';
 
         for (const mutation of mutations) {
-            if (mutation.attributeName === "href" && mutation.target.closest(CARD_SLIDE_SELECTOR)) return true;
+            if (mutation.type === "attributes" && mutation.target.matches("a") &&
+                mutation.target.closest(`${CARD_SLIDE_SELECTOR}, ${cardMediaSelector}, [data-testid="${LINK_IMG_STR}"]`)) {
+                return true;
+            }
             if (mutation.type === "childList") {
                 const target = mutation.target;
                 if (
@@ -261,8 +267,8 @@
             // 再試行は ObserverActive のタイマーに一本化する
             return;
         }
-        // スライドが再利用されてリンク先だけが変わる場合も監視する
-        const config = { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: ["href"] };
+        // カードの要素が再利用され、リンク先やタイトルだけが変わる場合も監視する。
+        const config = { childList: true, characterData: true, subtree: true, attributes: true, attributeFilter: [...CARD_LINK_ATTRIBUTES] };
         if (x_update_type_value === x_update_type.update_2026_12) {
             config.attributeFilter.push("data-href", "aria-labelledby", "role", "lang");
         }
@@ -554,6 +560,9 @@
             if(X_OPTION.LINK_EMPHASIS || X_OPTION.LINK_CARD_URL_VIEW) {
                 CardLinkEmphasis();
             }
+        } else {
+            // SPA遷移で対象外の画面に移ったら、前のカードと保留中の表示処理を切り離す。
+            for(const card of singleCardStates.keys()) clearSingleCard(card);
         }
     }
 
@@ -596,48 +605,99 @@
      * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告も表示します
      */
     function CardLinkEmphasis(){
+        const cards = new Map();
         if(x_update_type_value === x_update_type.update_2026_12){
             // 投稿詳細では添付欄のIDがなく、カードに直接URLが使われることもある。
-            const scope = ':is(article, [id$="-attachments"])';
-            for(const slide of document.querySelectorAll(`${scope} :is(${CARD_SLIDE_SELECTOR})`)){
+            for(const slide of document.querySelectorAll(`${CARD_SCOPE_2026_12} :is(${CARD_SLIDE_SELECTOR})`)){
                 updateCardSlide(slide);
             }
-            for(const link of document.querySelectorAll(`${scope} a:is([href^="https://"], [href^="http://"]):has(img, video)`)){
+            for(const link of document.querySelectorAll(`${CARD_SCOPE_2026_12} a:is([href^="https://"], [href^="http://"]):has(img, video)`)){
                 if(link.closest(CARD_SLIDE_SELECTOR)) continue;
                 const domain = getDisplayDomain(link);
-                if(domain) showSingleCard(link, domain, link);
+                if(domain) cards.set(link, {domain, link});
             }
-            return;
+        } else {
+            for(const container of document.querySelectorAll(`div[data-testid="${LINK_IMG_STR}"]`)){
+                const slides = container.querySelectorAll(CARD_SLIDE_SELECTOR);
+                for(const slide of slides){
+                    updateCardSlide(slide);
+                }
+                if(!slides.length){
+                    const link = container.querySelector('a[aria-label*="."]') || container.querySelector("a[href]");
+                    if(link?.href) cards.set(container, {domain: getDomainFromText(link.ariaLabel) || "", link});
+                }
+            }
         }
 
-        for(const container of document.querySelectorAll(`div[data-testid="${LINK_IMG_STR}"]`)){
-            const slides = container.querySelectorAll(CARD_SLIDE_SELECTOR);
-            for(const slide of slides){
-                updateCardSlide(slide);
-            }
-            if(!slides.length){
-                const link = container.querySelector('a[aria-label*="."]') || container.querySelector("a[href]");
-                showSingleCard(container, getDomainFromText(link?.ariaLabel) || "", link);
-            }
+        // リンクや画像が一時的に消えた場合も、別の要素に付けたURLまで取り除く。
+        for(const card of singleCardStates.keys()){
+            if(!cards.has(card)) clearSingleCard(card);
         }
+        for(const [card, {domain, link}] of cards){
+            showSingleCard(card, domain, link);
+        }
+    }
+
+    // 再判定時に拡張機能自身が追加した見出しやURLを元の文言に含めない。
+    function getCardSourceText(node){
+        if(!node) return "";
+        const added = ".XGarIO3t, [data-cardlinkurl]";
+        if(!node.querySelector(added)) return node.textContent;
+        const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+        let text = "";
+        for(let part = walker.nextNode(); part; part = walker.nextNode()){
+            if(!part.parentElement.closest(added)) text += part.textContent;
+        }
+        return text;
     }
 
     // 旧UIのaria-labelにはタイトルの前に表示ドメインが付く。
     function getCardTitle(link, domain){
         if(!link) return "";
-        const title = link.textContent.trim() || link.title.trim() || link.ariaLabel?.trim() || "";
+        const title = getCardSourceText(link).trim() || link.title.trim() || link.ariaLabel?.trim() || "";
         if(!domain || !title.toLowerCase().startsWith(domain.toLowerCase())) return title;
         const rest = title.slice(domain.length);
         if(rest && !/^[\s｜|]/.test(rest)) return title;
         return rest.replace(/^\s*[｜|]?\s*/, "");
     }
 
+    function clearSingleCard(card){
+        const previous = singleCardStates.get(card);
+        previous?.header?.remove();
+        previous?.urlSpan?.remove();
+        singleCardStates.delete(card);
+    }
+
     function showSingleCard(card, domain, link){
-        if(card.querySelector(".XGarIO3t")) return;
         const video = isVideoCard(card);
-        if(video === null || (video && X_OPTION.LINK_CARD_URL_VIEW_VIDEO_DISABLE)) return;
-        if(X_OPTION.LINK_EMPHASIS) appendCardHeader(card, getCardTitle(link, domain));
-        if(X_OPTION.LINK_CARD_URL_VIEW && link?.href) UrlDomainCheck(card, domain, link.href);
+        if(video === null || (video && X_OPTION.LINK_CARD_URL_VIEW_VIDEO_DISABLE)){
+            clearSingleCard(card);
+            return;
+        }
+
+        const url = link.href;
+        const title = X_OPTION.LINK_EMPHASIS ? getCardTitle(link, domain) : "";
+        const label = X_OPTION.LINK_CARD_URL_VIEW ? getCardLink(card) : null;
+        const previous = singleCardStates.get(card);
+        if(previous && previous.link === link && previous.url === url && previous.domain === domain &&
+           previous.title === title && previous.label === label &&
+           (!previous.header || previous.header.parentNode === card) &&
+           (!previous.urlSpan || label.contains(previous.urlSpan))) return;
+
+        clearSingleCard(card);
+        const state = {link, url, title, domain, label};
+        singleCardStates.set(card, state);
+        if(X_OPTION.LINK_EMPHASIS) state.header = appendCardHeader(card, title);
+        if(!label) return;
+
+        function showUrl(resultUrl){
+            // 同じDOMでも、問い合わせ中に別のカードへ切り替わった場合は古い応答を破棄する。
+            if(singleCardStates.get(card) !== state || link.href !== url || getCardLink(card) !== label) return;
+            state.resultUrl = resultUrl;
+            state.urlSpan = appendCardUrl(card, domain, resultUrl, label);
+        }
+        if(previous?.url === url && previous.resultUrl) showUrl(previous.resultUrl);
+        else resolveCardUrl(url, showUrl);
     }
 
     // カルーセル下部のリンクは全カードで共通。各スライド内のリンクを使い、
@@ -669,7 +729,7 @@
             appendCardHeader(info, title, X_OPTION.LINK_CARD_URL_VIEW);
         }
         if(X_OPTION.LINK_CARD_URL_VIEW){
-            UrlDomainCheck(info, domain, link.href, true);
+            resolveCardUrl(link.href, resultUrl => appendCardUrl(info, domain, resultUrl));
         }
     }
 
@@ -736,6 +796,7 @@
         createNode.appendChild(iconSpan);
         createNode.appendChild(textSpan);
         card.appendChild(createNode);
+        return createNode;
     }
 
     function getCardDomain(post) {
@@ -804,76 +865,70 @@
         return text;
     }
 
-    /**
-     * リンクカードのURLを取得し表示する。ドメインが異なっている場合警告を表示（オプションがONの場合）
-     * URLは非同期で取得（表示URLではなくアクセス先のURLを表示）
-     */
-    function UrlDomainCheck(card, domain, url, isSlide = false) {
-        if(card.dataset.urlWkxChecked === "true") return;
-        card.dataset.urlWkxChecked = "true";
+    // 通常カードではドメイン表示のリンクに、スライドでは専用の見出しに追加する。
+    function appendCardUrl(card, domain, resultUrl, link = null){
+        const isSlide = !link;
+        if(!resultUrl || !card.isConnected) return;
+        let target;
 
-        function showUrl(resultUrl){
-            if(!resultUrl || !card.isConnected) return;
-            let target;
-
-            const urlSpan = document.createElement("span");
-            urlSpan.id = "cHXCcZlv_" + (++cardLink_id_count);
-            urlSpan.setAttribute("data-cardLinkUrl", resultUrl);
-            urlSpan.textContent = "（URL：" + resultUrl + "）";
-            if(isSlide){
-                target = card.querySelector(".XGarIO3t") || card;
-                urlSpan.style.cssText = "display:block;pointer-events:auto;cursor:pointer;" +
-                    "color:#000;font-size:0.85rem;line-height:1.3;text-align:left;min-width:0;";
-                if(target === card){
-                    urlSpan.style.backgroundColor = "rgba(245,245,245,0.9)";
-                } else {
-                    urlSpan.style.gridColumn = "2";
-                    urlSpan.style.alignSelf = "stretch";
-                    urlSpan.style.padding = "0 0.2rem";
-                }
+        const urlSpan = document.createElement("span");
+        urlSpan.id = "cHXCcZlv_" + (++cardLink_id_count);
+        urlSpan.setAttribute("data-cardLinkUrl", resultUrl);
+        urlSpan.textContent = "（URL：" + resultUrl + "）";
+        if(isSlide){
+            target = card.querySelector(".XGarIO3t") || card;
+            urlSpan.style.cssText = "display:block;pointer-events:auto;cursor:pointer;" +
+                "color:#000;font-size:0.85rem;line-height:1.3;text-align:left;min-width:0;";
+            if(target === card){
+                urlSpan.style.backgroundColor = "rgba(245,245,245,0.9)";
             } else {
-                const link = getCardLink(card);
-                if(!link) return;
-                // 新UIはリンク内のdiv、旧UIはリンク自体にドメインと文字サイズが設定されている。
-                target = link.querySelector(":scope > div") || link;
-                urlSpan.style.fontSize = "inherit";
-                urlSpan.style.lineHeight = "inherit";
-                // X側の1行制限を解除し、ドメインとURLをまとめて折り返す。
-                target.style.display = "block";
-                target.style.setProperty("-webkit-line-clamp", "unset");
-                target.style.whiteSpace = "normal";
-                target.style.overflowWrap = "anywhere";
+                urlSpan.style.gridColumn = "2";
+                urlSpan.style.alignSelf = "stretch";
+                urlSpan.style.padding = "0 0.2rem";
             }
-            urlSpan.title = resultUrl;
-            if(X_OPTION.LINK_CARD_MISMATCH_WARNING && domain && !X_OPTION.LINK_CARD_URL_SAFE.includes(getDomain(resultUrl)) && getDomain(resultUrl) !== getDomain(domain)){
-                urlSpan.style.color = "red";
-                urlSpan.style.fontWeight = "bold";
-                const icon = card.getElementsByClassName(CLASS_LINK_ICON)[0];
-                if(icon){
-                    icon.textContent = "⚠";
-                    icon.style.backgroundColor = "#eeff00";
-                    icon.style.color = "red";
-                }
-            }
-            target.appendChild(urlSpan);
-            urlSpan.addEventListener("click", function(ev){
-                ev.stopPropagation();
-                ev.preventDefault();
-                if(window.confirm("【X検索ミュートツール】\n以下URLをコピーしますか？\n" + resultUrl)){
-                    navigator.clipboard.writeText(resultUrl)
-                    .then(() => alert("コピーしました"))
-                    .catch(() => alert("コピーできませんでした"));
-                }
-            }, false);
-            // 上部のURLは常に1行。カード下のURLにのみ省略設定を適用する。
-            if(isSlide || X_OPTION.LINK_CARD_URL_VIEW_ONELINE){
-                const line = isSlide ? urlSpan : target;
-                line.style.whiteSpace = "nowrap";
-                line.style.overflow = "hidden";
-                line.style.textOverflow = "ellipsis";
+        } else {
+            // 新UIはリンク内のdiv、旧UIはリンク自体にドメインと文字サイズが設定されている。
+            target = link.querySelector(":scope > div") || link;
+            urlSpan.style.fontSize = "inherit";
+            urlSpan.style.lineHeight = "inherit";
+            // X側の1行制限を解除し、ドメインとURLをまとめて折り返す。
+            target.style.display = "block";
+            target.style.setProperty("-webkit-line-clamp", "unset");
+            target.style.whiteSpace = "normal";
+            target.style.overflowWrap = "anywhere";
+        }
+        urlSpan.title = resultUrl;
+        if(X_OPTION.LINK_CARD_MISMATCH_WARNING && domain && !X_OPTION.LINK_CARD_URL_SAFE.includes(getDomain(resultUrl)) && getDomain(resultUrl) !== getDomain(domain)){
+            urlSpan.style.color = "red";
+            urlSpan.style.fontWeight = "bold";
+            const icon = card.getElementsByClassName(CLASS_LINK_ICON)[0];
+            if(icon){
+                icon.textContent = "⚠";
+                icon.style.backgroundColor = "#eeff00";
+                icon.style.color = "red";
             }
         }
+        target.appendChild(urlSpan);
+        urlSpan.addEventListener("click", function(ev){
+            ev.stopPropagation();
+            ev.preventDefault();
+            if(window.confirm("【X検索ミュートツール】\n以下URLをコピーしますか？\n" + resultUrl)){
+                navigator.clipboard.writeText(resultUrl)
+                .then(() => alert("コピーしました"))
+                .catch(() => alert("コピーできませんでした"));
+            }
+        }, false);
+        // 上部のURLは常に1行。カード下のURLにのみ省略設定を適用する。
+        if(isSlide || X_OPTION.LINK_CARD_URL_VIEW_ONELINE){
+            const line = isSlide ? urlSpan : target;
+            line.style.whiteSpace = "nowrap";
+            line.style.overflow = "hidden";
+            line.style.textOverflow = "ellipsis";
+        }
+        return urlSpan;
+    }
 
+    function resolveCardUrl(url, showUrl){
         if(!url.startsWith("https://t.co/")){
             showUrl(url);
             return;
@@ -1407,7 +1462,7 @@
         switch(x_update_type_value) {
             case x_update_type.update_2026_12: {
                 const label = linkElement.querySelector("img, video") ? getCardLink(linkElement) : linkElement;
-                return getDomainFromText(label?.textContent);
+                return getDomainFromText(getCardSourceText(label));
             }
             default:
                 return getDisplayDomainDefault(linkElement);
