@@ -1707,7 +1707,7 @@
         }
         if(X_OPTION.SEARCH_NO_HIT_BLOCK && canEvaluatePostText(post)) {
             if(isSearchPage()) {
-                if (isSearchWordEditing() == false && 0 < getSearchWordList().length) {
+                if (0 < getSearchWordList().length) {
                     if(!isSearchWordMatch(getPostText(post), X_OPTION.SEARCH_ALL_WORD_REQUIRED, X_OPTION.SEARCH_QUOTED_WORD_REQUIRED, true)) {
                         block_type = 18;
                         return true;
@@ -2999,46 +2999,9 @@
         }
     }
 
-    /**
-     * 現在の検索ワードを取得します（
-     * @returns 現在の検索ワード、取得出来ない場合空文字
-     */
+    // 検索欄の編集でミュートが解除されないよう、新旧UIとも検索結果のURLから検索語を取得する。
     function getSearchWord() {
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12:
-                // 入力途中の文字列ではなく、表示中の検索結果のクエリを使う
-                return new URL(location.href).searchParams.get("q")?.trim() || "";
-            default:
-                if(document.getElementById("typeaheadDropdown-3") != null){ return "";}
-                let input_lst = document.getElementsByTagName("input");
-                for(const item of input_lst){
-                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                        return item.value.trim();
-                    }
-                }
-                return "";
-        }
-    }
-
-    /**
-     * 現在、検索ワードが入力中かどうかを判定します（入力欄にフォーカスがあるかどうか）
-     * @returns 検索ワード入力中の場合true
-     */
-    function isSearchWordEditing() {
-        switch(x_update_type_value) {
-            case x_update_type.update_2026_12:
-                // 検索ワードは入力欄ではなくURLから取得するため、入力中かどうかを考慮する必要はない
-                return false;
-            default:
-                if(document.getElementById("typeaheadDropdown-3") != null){ return true;}
-                let input_lst = document.getElementsByTagName("input");
-                for(const item of input_lst){
-                    if(item.enterKeyHint == "search" && item.dataset.testid == "SearchBox_Search_Input"){
-                        return item === document.activeElement;
-                    }
-                }
-                return false;
-        }
+        return new URL(location.href).searchParams.get("q")?.trim() || "";
     }
 
     /*
