@@ -502,11 +502,15 @@
         return defaultValue;
     }
     
+    function isComposePage() {
+        return /^\/compose(?:\/|$)/.test(location.pathname);
+    }
+
     // 投稿・返信やメディアを重ねて開いても、背面のタイムラインのURLで
     // ミュート判定と集計を続ける。直リンクや監視対象の入れ替え時は引き継がない。
     function updateTimelineUrl(){
         observedUrl = location.href;
-        const overlay = /^\/compose(?:\/|$)/.test(location.pathname) ||
+        const overlay = isComposePage() ||
             /^\/(?:[^/]+|i\/web)\/status(?:es)?\/\d+\/(?:photo|video)\/\d+\/?$/.test(location.pathname);
         if(overlay && timelineRoot?.isConnected && timelineRoot === targetNode) return;
 
@@ -3850,14 +3854,14 @@
         checkHome();
     }
 
-    // 新旧UIでホームへの遷移を共通管理し、ポストから戻ったときは手動選択を維持する。
+    // ポスト詳細や投稿・返信画面からホームに戻ったときは、手動で選んだタブと並び順を維持する。
     function checkHome() {
         if(!isHomeTimeline()) {
             if(homeUI !== null) {
                 homeUI = null;
                 ++homeVisit;
             }
-            if(!/\/(?:status|statuses)\/\d+(?:\/|$)/.test(location.pathname)) {
+            if(!isComposePage() && !/\/(?:status|statuses)\/\d+(?:\/|$)/.test(location.pathname)) {
                 homeInitialized = false;
             }
             return;
