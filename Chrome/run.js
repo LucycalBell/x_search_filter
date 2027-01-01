@@ -80,8 +80,8 @@
     let trend_data_enable = false;
     let postHiddenStop = false;
     let fromSearchStop = false;
-    let checked_IdList = [];
-    let checked_UserNameList = [];
+    const countedReplyIds = new Set();
+    const replyCounts = new Map();
 
     const x_update_type = {
         auto: 0,
@@ -188,6 +188,9 @@
         const trendSelector = 'div[data-testid="trend"]';
 
         for (const mutation of mutations) {
+            // 旧UIでは投稿IDやユーザー名のリンク先だけが後から確定することがある。
+            if(mutation.attributeName === "href" && 1 < X_OPTION.REPLY_MULTI_COUNT_BORDER &&
+                isPostPage(timelineUrl) && mutation.target.matches('article[data-testid="tweet"] a')) return true;
             if (mutation.type === "attributes" && mutation.target.matches("a")) {
                 if(mutation.attributeName === "href" && mutation.target.matches('article[data-testid="tweet"] a[href*="/status/"]')) return true;
                 if(mutation.target.closest(`${CARD_SLIDE_SELECTOR}, ${cardMediaSelector}, [data-testid="${LINK_IMG_STR}"]`)) return true;
@@ -535,6 +538,9 @@
         fromSearchStop = X_OPTION.FROM_SEARCH_HIDDEN_STOP && isSearchPage() && isFromSearch();
 
         const postList = getPostList();
+        if(!postHiddenStop && 1 < X_OPTION.REPLY_MULTI_COUNT_BORDER && isPostPage(timelineUrl)){
+            collectReplyCounts(postList);
+        }
         AddExtensionMuteMenu();
         const blockedIds = new Set();
         const releasedIds = new Set();
@@ -549,7 +555,7 @@
                 if(previousId.startsWith("pending-")) releasedIds.add(previousId);
                 restoreFilteredPost(container);
             }
-            if(!postHiddenStop && filterPosts && PostBlockCheck(post, postId)){
+            if(!postHiddenStop && filterPosts && PostBlockCheck(post)){
                 const id = postId || previousId || "pending-" + (++pendingPostNumber);
                 blockedIds.add(id);
                 PostBlock(post, container, id);
@@ -1586,25 +1592,21 @@
         }
     }
     
-    function PostBlockCheck(post, postId){
+    function PostBlockCheck(post){
         block_type = -1;
         // ダイアログ内の投稿は背面のリプライ数にも含めない。
         if(isDialog(post)) return false;
+        const userName = getPostUserName(post, true);
         // 自分の投稿を除外するオプションが有効で自分のポストの場合、ミュート処理をスキップ
         if(X_OPTION.EXCLUDE_MY_POSTS && X_OPTION.EXCLUDE_MY_POSTS.trim() !== ""){
-            if(getPostUserName(post, true) === X_OPTION.EXCLUDE_MY_POSTS.trim().replace("@", "")){
+            if(userName === X_OPTION.EXCLUDE_MY_POSTS.trim().replace("@", "")){
                 return false;
             }
         }
 
-        if(!checked_IdList.includes(postId)){
-            checked_IdList.push(postId);
-            checked_UserNameList.push(getPostUserName(post, true));
-        }
-
         if(fromSearchStop) return false;
 
-        if(safe_user_list.includes(getPostUserName(post, true))){
+        if(safe_user_list.includes(userName)){
             return false;
         }
 
@@ -1625,7 +1627,7 @@
             }
 
             /* 表示中ユーザーの投稿は除外 */
-            if(getUrlUserName() != "" && getUrlUserName() == getPostUserName(post, true)){
+            if(getUrlUserName() != "" && getUrlUserName() == userName){
                 return false;
             }
 
@@ -1658,11 +1660,10 @@
                 }
             }
             /* 同ユーザー複数投稿判定 */
-            if(1 < X_OPTION.REPLY_MULTI_COUNT_BORDER) {
-                if(X_OPTION.REPLY_MULTI_COUNT_BORDER <= userPostCount(getPostUserName(post, true))){
-                    block_type = 15;
-                    return true;
-                }
+            if(1 < X_OPTION.REPLY_MULTI_COUNT_BORDER &&
+                (replyCounts.get(userName) || 0) >= X_OPTION.REPLY_MULTI_COUNT_BORDER){
+                block_type = 15;
+                return true;
             }
         }
 
@@ -1689,7 +1690,7 @@
 
         /* ミュートユーザー判定 */
         if(0 < X_OPTION.MUTE_USER_NAME.length){
-            const postUserName = getPostUserName(post, true).toUpperCase();
+            const postUserName = userName.toUpperCase();
             if(X_OPTION.MUTE_USER_NAME.some(item => typeof item === "string" && postUserName == item.toUpperCase())){
                 block_type = 22;
                 return true;
@@ -1697,12 +1698,12 @@
         }
 
         /* 表示中ユーザーの投稿は除外 */
-        if(getUrlUserName() != "" && getUrlUserName() == getPostUserName(post, true)){
+        if(getUrlUserName() != "" && getUrlUserName() == userName){
             return false;
         }
 
         if(0 < manual_spam_list.length){
-            if(manual_spam_list.includes(getPostUserName(post, true))){
+            if(manual_spam_list.includes(userName)){
                 block_type = 7;
                 return true;
             }
@@ -2915,9 +2916,21 @@
         }
     }
 
-    /* 指定ユーザーのポスト数をカウント */
-    function userPostCount(userId) {
-        return checked_UserNameList.filter(item => item === userId).length;
+    // 先に全件を集計し、しきい値に達した時点で最初の返信からミュートする。
+    // 同じタイムラインでは画面外に移った返信も保持し、再描画時の二重集計を防ぐ。
+    function collectReplyCounts(postList) {
+        const ownUser = X_OPTION.EXCLUDE_MY_POSTS?.trim().replace("@", "");
+        for(const post of postList){
+            if(isDialog(post) || !getPostParent(post, postClass_Hierarchy[1])) continue;
+            const id = getPostId(post);
+            if(!id || countedReplyIds.has(id)) continue;
+
+            // 投稿IDやユーザー名が後から描画された場合は次の更新で集計する。
+            const user = getPostUserName(post, true);
+            if(!user || user === ownUser) continue;
+            countedReplyIds.add(id);
+            replyCounts.set(user, (replyCounts.get(user) || 0) + 1);
+        }
     }
 
     /**
@@ -4475,8 +4488,8 @@
     function postBlockCounterReset() {
         hiddenPosts.clear();
         hiddenListDirty = true;
-        checked_IdList = [];
-        checked_UserNameList = [];
+        countedReplyIds.clear();
+        replyCounts.clear();
     }
 
     /* 検索用に変換 */
